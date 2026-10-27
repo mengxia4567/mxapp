@@ -28,13 +28,13 @@ const load = async (): Promise<Record<string, VodPath>> => {
 
 /** 同步读取（播放路径上使用；未加载时为默认值） */
 export const getVodPathSync = (source: string): VodPath => {
-  if (!source) return "proxy";
-  return cache?.[source] ?? "proxy";
+  if (!source) return "direct";
+  return cache?.[source] ?? "direct";
 };
 
 export const getVodPath = async (source: string): Promise<VodPath> => {
   const p = await load();
-  return p[source] ?? "proxy";
+  return p[source] ?? "direct";
 };
 
 /** 同步写入（播放中切换要立刻生效）：先改内存缓存，再异步落盘 */

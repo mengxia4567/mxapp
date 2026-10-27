@@ -13,7 +13,7 @@ primeVodPathPrefs().catch(() => undefined);
 
 const logger = Logger.withTag("PlayerStore");
 
-// 点播链路：**手动选择**（vodPath 按源记忆），默认代理。
+// 点播链路：按源记忆（默认直连；直连失败自动回落代理，162 中继实际吞吐只有 1~2Mbps）。
 // 不再自动按测速结果切换 —— 电视上「直连速度好」但实际播放持续缓冲的情况太多。
 const toPlayUrl = (ep: string, source: string, mode: VodPath): string => {
   if (mode === "direct") return ep;
@@ -91,7 +91,7 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
   videoRef: null,
   episodes: [],
   rawEpisodes: [],
-  vodPath: "proxy",
+  vodPath: "direct",
   currentEpisodeIndex: -1,
   status: null,
   isLoading: true,
@@ -518,6 +518,25 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
 
   handleVideoError: async (errorType: "ssl" | "network" | "other", failedUrl: string) => {
     logger.error(`[VIDEO_ERROR] Handling ${errorType} error for URL: ${failedUrl}`);
+    // 直连兜底：默认走直连（162 中继实际吞吐只有 1~2Mbps），个别源不挂代理会被防盗链/CORS 拦，
+    // 这种情况自动改走代理重试一次，而不是直接判该源失败。
+    const st = get();
+    const curEp = st.episodes[st.currentEpisodeIndex];
+    if (curEp && st.vodPath === "direct" && !unwrapVodProxyUrl(failedUrl)) {
+      const src = useDetailStore.getState().detail?.source || "";
+      const proxied = src ? toPlayUrl(curEp.url, src, "proxy") : curEp.url;
+      if (proxied && proxied !== curEp.url) {
+        logger.warn("[VIDEO_ERROR] Direct URL failed, retrying via proxy");
+        setVodPathSync(src, "proxy");
+        set({
+          isLoading: false,
+          vodPath: "proxy",
+          episodes: st.episodes.map((e, i) => (i === st.currentEpisodeIndex ? { ...e, url: proxied } : e)),
+        });
+        return;
+      }
+    }
+
     // 代理链路失败自愈：失败的是代理 URL 时，先用原始地址原地重试一次（避免代理故障导致所有源"不可用"）
     const originalPlayUrl = unwrapVodProxyUrl(failedUrl);
     if (originalPlayUrl) {
