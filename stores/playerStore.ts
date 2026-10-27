@@ -13,7 +13,8 @@ primeVodPathPrefs().catch(() => undefined);
 
 const logger = Logger.withTag("PlayerStore");
 
-// 点播链路：按源记忆（默认直连；直连失败自动回落代理，162 中继实际吞吐只有 1~2Mbps）。
+// 点播链路：按源记忆，**默认代理**（代理=162，客户端到 CDN 常被防盗链/CORS 拦，代理是通用路径）；
+// 用户可在播放页手动切直连（切到直连后若失败，会自动回落代理重试一次）。
 // 不再自动按测速结果切换 —— 电视上「直连速度好」但实际播放持续缓冲的情况太多。
 const toPlayUrl = (ep: string, source: string, mode: VodPath): string => {
   if (mode === "direct") return ep;
@@ -91,7 +92,7 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
   videoRef: null,
   episodes: [],
   rawEpisodes: [],
-  vodPath: "direct",
+  vodPath: "proxy",
   currentEpisodeIndex: -1,
   status: null,
   isLoading: true,
