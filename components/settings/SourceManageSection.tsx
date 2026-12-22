@@ -7,6 +7,8 @@ import { StyledButton } from "@/components/StyledButton";
 /**
  * 设置里的「源管理」入口：查看服务端巡检结论（每源健康/延迟/集数），
  * 并设置本机偏好（隐藏不想看的源、指定优先源）。
+ *
+ * 服务端巡检使用 KEEP_FAST=99：所有健康源都会启用，仅禁用无效源。
  */
 interface Props {
   /** 与设置页其它分区保持一致的聚焦回调（这里在点击入口时触发） */
@@ -20,7 +22,7 @@ export const SourceManageSection = React.forwardRef<View, Props>(({ onFocus }, r
     <View ref={ref} style={styles.container}>
       <ThemedText style={styles.title}>源管理</ThemedText>
       <ThemedText style={styles.desc}>
-        查看每个点播源的健康与延迟（服务端每 6 小时巡检，只启用最快的 10 个源）；
+        查看每个点播源的健康与延迟（服务端每 6 小时巡检，所有健康源都会启用，仅禁用无效源）；
         可在这台设备上隐藏不想看的源、指定优先源。
       </ThemedText>
       <StyledButton

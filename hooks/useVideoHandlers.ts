@@ -8,6 +8,7 @@ interface UseVideoHandlersProps {
   currentEpisode: { url: string; title: string } | undefined;
   initialPosition: number;
   introEndTime?: number;
+  autoSkipIntro?: boolean;
   playbackRate: number;
   handlePlaybackStatusUpdate: (status: any) => void;
   deviceType: string;
@@ -19,6 +20,7 @@ export const useVideoHandlers = ({
   currentEpisode,
   initialPosition,
   introEndTime,
+  autoSkipIntro = true,
   playbackRate,
   handlePlaybackStatusUpdate,
   deviceType,
@@ -28,10 +30,22 @@ export const useVideoHandlers = ({
   const onLoad = useCallback(async () => {
     
     try {
-      // 1. 先设置位置（如果需要）
-      const jumpPosition = initialPosition || introEndTime || 0;
+      const resumePosition =
+        Number.isFinite(initialPosition) && initialPosition > 0 ? initialPosition : 0;
+      const shouldSkipIntro = Boolean(
+        autoSkipIntro && introEndTime && introEndTime > resumePosition
+      );
+      const jumpPosition = shouldSkipIntro ? introEndTime! : resumePosition;
+
+      // 1. 先设置起始位置（片头自动跳过必须遵守开关）
       if (jumpPosition > 0) {
         await videoRef.current?.setPositionAsync(jumpPosition);
+      }
+      if (shouldSkipIntro) {
+        const currentEpisodeIndex = usePlayerStore.getState().currentEpisodeIndex;
+        usePlayerStore.setState({
+          _introSkippedKey: `${currentEpisodeIndex}:${introEndTime}`,
+        });
       }
       
       // 2. 显式调用播放以确保自动播放
@@ -44,7 +58,7 @@ export const useVideoHandlers = ({
       usePlayerStore.setState({ isLoading: false });
       // 不显示错误提示，因为自动播放失败是常见且预期的情况
     }
-  }, [videoRef, initialPosition, introEndTime]);
+  }, [videoRef, initialPosition, introEndTime, autoSkipIntro]);
 
   const onLoadStart = useCallback(() => {
     if (!currentEpisode?.url) return;

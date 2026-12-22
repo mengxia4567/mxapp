@@ -10,7 +10,7 @@ import {
   View,
   ViewStyle,
 } from "react-native";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { ArrowLeft, Check, Heart, Play, RotateCcw } from "lucide-react-native";
 import { ThemedView } from "@/components/ThemedView";
 import { ThemedText } from "@/components/ThemedText";
@@ -18,12 +18,23 @@ import { StyledButton } from "@/components/StyledButton";
 import { DetailSkeleton } from "@/components/LoadingSkeleton";
 import useDetailStore, { SearchResultWithResolution } from "@/stores/detailStore";
 import { primeVodPathPrefs } from "@/services/vodPath";
+import { PlayRecordManager } from "@/services/storage";
 import { sourceMetaText } from "@/utils/vodSpeed";
+import { findBestResumeRecord, resolveResumePlayback, type ResumePlayback } from "@/utils/playRecords";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import { api } from "@/services/api";
 import { Colors } from "@/constants/Colors";
 import ResponsiveNavigation from "@/components/navigation/ResponsiveNavigation";
 import ResponsiveHeader from "@/components/navigation/ResponsiveHeader";
+
+const EPISODE_PAGE_SIZE = 50;
+
+const formatPlaybackTime = (milliseconds: number) => {
+  const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+};
 
 interface ActionButtonProps {
   children: React.ReactNode;
@@ -180,6 +191,8 @@ export default function DetailScreen() {
     isFavorited,
     toggleFavorite,
   } = useDetailStore();
+  const [resumePlayback, setResumePlayback] = useState<ResumePlayback | null>(null);
+  const [visibleEpisodeCount, setVisibleEpisodeCount] = useState(EPISODE_PAGE_SIZE);
 
   useEffect(() => {
     // 聚合搜索页已经把 group 的源放进 detailStore：直接展示，不再重查 /api/search。
@@ -199,6 +212,43 @@ export default function DetailScreen() {
   useEffect(() => {
     primeVodPathPrefs().catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    setVisibleEpisodeCount(EPISODE_PAGE_SIZE);
+  }, [detail?.source, detail?.id]);
+
+  useFocusEffect(
+    useCallback(() => {
+      let cancelled = false;
+      const episodeCount = detail?.episodes?.length ?? 0;
+      if (!detail || episodeCount === 0) {
+        setResumePlayback(null);
+        return undefined;
+      }
+
+      const target = {
+        source: detail.source,
+        id: detail.id,
+        title: detail.title,
+        year: detail.year,
+        sourceName: detail.source_name,
+      };
+
+      PlayRecordManager.getAll()
+        .then((records) => {
+          if (cancelled) return;
+          const match = findBestResumeRecord(records, target);
+          setResumePlayback(resolveResumePlayback(match, episodeCount));
+        })
+        .catch(() => {
+          if (!cancelled) setResumePlayback(null);
+        });
+
+      return () => {
+        cancelled = true;
+      };
+    }, [detail]),
+  );
 
   const handleBack = useCallback(() => {
     if (router.canGoBack()) {
@@ -220,10 +270,12 @@ export default function DetailScreen() {
     }
   }, [handleGoSearch, id, init, q, source]);
 
-  const handlePlay = (episodeIndex: number) => {
+  const handlePlay = (episodeIndex: number, position?: number) => {
     if (!detail || detail.episodes.length === 0) return;
     abort();
     const safeIndex = Math.max(0, Math.min(episodeIndex, detail.episodes.length - 1));
+    const safePosition =
+      position !== undefined && Number.isFinite(position) ? Math.max(0, Math.round(position)) : undefined;
     router.push({
       pathname: "/play",
       params: {
@@ -231,8 +283,17 @@ export default function DetailScreen() {
         source: detail.source,
         id: detail.id.toString(),
         episodeIndex: safeIndex.toString(),
+        ...(safePosition !== undefined ? { position: safePosition.toString() } : {}),
       },
     });
+  };
+
+  const handlePrimaryPlay = () => {
+    if (resumePlayback) {
+      handlePlay(resumePlayback.episodeIndex, resumePlayback.position);
+    } else {
+      handlePlay(0);
+    }
   };
 
   const handleSelectSource = (item: SearchResultWithResolution) => {
@@ -336,22 +397,57 @@ export default function DetailScreen() {
     );
   };
 
+  const primaryPlayLabel = resumePlayback
+    ? `继续播放 第 ${resumePlayback.episodeNumber} 集`
+    : "立即播放";
+
+  const renderResumeProgress = () => {
+    if (!resumePlayback) return null;
+    const progressWidth = `${Math.max(0, Math.min(100, resumePlayback.progress * 100))}%` as `${number}%`;
+    return (
+      <View style={dynamicStyles.resumeBlock}>
+        <ThemedText style={dynamicStyles.resumeText}>
+          续播第 {resumePlayback.episodeNumber} 集 · {formatPlaybackTime(resumePlayback.position)}
+        </ThemedText>
+        <View style={dynamicStyles.resumeTrack}>
+          <View style={[dynamicStyles.resumeFill, { width: progressWidth }]} />
+        </View>
+      </View>
+    );
+  };
+
   const renderEpisodes = (compact: boolean) => {
     if (detail.episodes.length === 0) {
       return <ThemedText style={dynamicStyles.mutedText}>暂无剧集</ThemedText>;
     }
+    const visibleEpisodes = detail.episodes.slice(0, visibleEpisodeCount);
+    const remaining = detail.episodes.length - visibleEpisodes.length;
     return (
-      <View style={dynamicStyles.episodeGrid}>
-        {detail.episodes.map((_, index) => (
+      <>
+        <View style={dynamicStyles.episodeGrid}>
+          {visibleEpisodes.map((_, index) => (
+            <StyledButton
+              key={index}
+              style={compact ? dynamicStyles.episodeButtonMobile : dynamicStyles.episodeButton}
+              text={`第 ${index + 1} 集`}
+              textStyle={dynamicStyles.episodeButtonText}
+              onPress={() => handlePlay(index)}
+            />
+          ))}
+        </View>
+        {remaining > 0 ? (
           <StyledButton
-            key={index}
-            style={compact ? dynamicStyles.episodeButtonMobile : dynamicStyles.episodeButton}
-            text={`第 ${index + 1} 集`}
-            textStyle={dynamicStyles.episodeButtonText}
-            onPress={() => handlePlay(index)}
+            text={`加载更多剧集（还有 ${remaining} 集）`}
+            onPress={() =>
+              setVisibleEpisodeCount((count) =>
+                Math.min(detail.episodes.length, count + EPISODE_PAGE_SIZE),
+              )
+            }
+            style={dynamicStyles.episodeMoreButton}
+            textStyle={dynamicStyles.episodeMoreText}
           />
-        ))}
-      </View>
+        ) : null}
+      </>
     );
   };
 
@@ -413,17 +509,25 @@ export default function DetailScreen() {
             </ThemedText>
             {renderMetaChips()}
             <ThemedText style={dynamicStyles.tvDesc}>{detail.desc || "暂无简介"}</ThemedText>
+            {renderResumeProgress()}
 
             <View style={dynamicStyles.actionsRow}>
               <ActionButton
                 primary
-                onPress={() => handlePlay(0)}
+                onPress={handlePrimaryPlay}
                 disabled={detail.episodes.length === 0}
                 style={dynamicStyles.playButton}
-                accessibilityLabel="立即播放"
+                accessibilityLabel={primaryPlayLabel}
               >
                 <Play size={isTV ? 24 : 20} color="#04130b" fill="#04130b" />
-                <ThemedText style={dynamicStyles.playButtonText}>立即播放</ThemedText>
+                <ThemedText
+                  style={dynamicStyles.playButtonText}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
+                >
+                  {primaryPlayLabel}
+                </ThemedText>
               </ActionButton>
               <ActionButton
                 onPress={handleToggleFavorite}
@@ -499,16 +603,25 @@ export default function DetailScreen() {
         </View>
       </View>
 
+      {renderResumeProgress()}
+
       <View style={dynamicStyles.actionsRow}>
         <ActionButton
           primary
-          onPress={() => handlePlay(0)}
+          onPress={handlePrimaryPlay}
           disabled={detail.episodes.length === 0}
           style={dynamicStyles.playButtonMobile}
-          accessibilityLabel="立即播放"
+          accessibilityLabel={primaryPlayLabel}
         >
           <Play size={18} color="#04130b" fill="#04130b" />
-          <ThemedText style={dynamicStyles.playButtonText}>立即播放</ThemedText>
+          <ThemedText
+            style={dynamicStyles.playButtonText}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.85}
+          >
+            {primaryPlayLabel}
+          </ThemedText>
         </ActionButton>
         <ActionButton
           onPress={handleToggleFavorite}
@@ -724,6 +837,26 @@ const createResponsiveStyles = ({
       lineHeight: isTV ? 30 : 22,
       marginBottom: 20,
     },
+    resumeBlock: {
+      marginBottom: 14,
+    },
+    resumeText: {
+      color: "#d4d8dc",
+      fontSize: isMobile ? 13 : isTV ? 16 : 14,
+      fontWeight: "600",
+      marginBottom: 8,
+    },
+    resumeTrack: {
+      height: 6,
+      borderRadius: 3,
+      backgroundColor: "#2a2f33",
+      overflow: "hidden",
+    },
+    resumeFill: {
+      height: 6,
+      borderRadius: 3,
+      backgroundColor: Colors.dark.primary,
+    },
     actionsRow: {
       flexDirection: "row",
       alignItems: "center",
@@ -746,6 +879,7 @@ const createResponsiveStyles = ({
       fontSize: isMobile ? 16 : 18,
       fontWeight: "700",
       marginLeft: 8,
+      flexShrink: 1,
     },
     favoriteButton: {
       width: isTV ? 60 : 50,
@@ -808,6 +942,21 @@ const createResponsiveStyles = ({
     episodeButtonText: {
       color: "#ffffff",
       fontSize: isMobile ? 13 : 14,
+    },
+    episodeMoreButton: {
+      alignSelf: "flex-start",
+      minHeight: isTV ? 48 : 40,
+      paddingHorizontal: 16,
+      paddingVertical: 8,
+      marginTop: 4,
+      marginBottom: 8,
+      borderRadius: 8,
+      backgroundColor: "#1c1d21",
+    },
+    episodeMoreText: {
+      color: "#ffffff",
+      fontSize: isMobile ? 13 : 14,
+      fontWeight: "600",
     },
     sourcePanel: {
       width: rightPanelWidth,

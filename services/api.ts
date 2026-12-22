@@ -670,10 +670,11 @@ export class API {
 
   async searchVideos(
     query: string,
-    options?: { matchTitle?: string },
+    options?: { matchTitle?: string; fast?: boolean },
   ): Promise<{ results: SearchResult[] }> {
     const params = new URLSearchParams({ q: query });
     if (options?.matchTitle) params.set('matchTitle', options.matchTitle);
+    if (options?.fast === true) params.set('fast', '1');
     const url = `/api/search?${params.toString()}`;
     // 全源搜索由服务端逐个源查，耗时远高于普通接口
     const response = await this._fetch(url, { timeoutMs: 45000 });

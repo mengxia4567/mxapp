@@ -1,20 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   Keyboard,
+  Pressable,
   ScrollView,
   StyleSheet,
   TextInput,
   TouchableOpacity,
   View,
 } from "react-native";
+import type { NativeScrollEvent, NativeSyntheticEvent } from "react-native";
 import { usePathname, useRouter } from "expo-router";
-import { QrCode, RefreshCw, Search } from "lucide-react-native";
+import { ChevronDown, QrCode, RefreshCw, Search } from "lucide-react-native";
 import { ThemedView } from "@/components/ThemedView";
 import { ThemedText } from "@/components/ThemedText";
 import SearchGroupCard from "@/components/SearchGroupCard";
 import { PosterGridSkeleton } from "@/components/LoadingSkeleton";
 import { api } from "@/services/api";
+import type { SearchResult } from "@/services/api";
 import { StyledButton } from "@/components/StyledButton";
 import { useRemoteControlStore } from "@/stores/remoteControlStore";
 import { RemoteControlModal } from "@/components/RemoteControlModal";
@@ -24,15 +28,35 @@ import { getTvGridMetrics, useResponsiveLayout } from "@/hooks/useResponsiveLayo
 import { getCommonResponsiveStyles } from "@/utils/ResponsiveStyles";
 import ResponsiveNavigation from "@/components/navigation/ResponsiveNavigation";
 import ResponsiveHeader from "@/components/navigation/ResponsiveHeader";
+import TvTopBar from "@/components/navigation/TvTopBar";
 import { DeviceUtils } from "@/utils/DeviceUtils";
 import { useBackToHome } from "@/hooks/useBackToHome";
 import Logger from "@/utils/Logger";
 import { navigateTopLevel } from "@/utils/topLevelNav";
 import { groupSearchResults, MediaGroup } from "@/utils/groupSearchResults";
+import {
+  applyProbedResolution,
+  mergeSearchResults,
+  overlayKnownResolutions,
+  selectResolutionProbeTargets,
+  type ResolutionProbeTarget,
+} from "@/utils/searchResolution";
 import useDetailStore from "@/stores/detailStore";
 import { primeSourcePrefs } from "@/services/sourcePrefs";
+import { probeStream } from "@/services/m3u8";
 
 const logger = Logger.withTag("SearchScreen");
+
+const SEARCH_PAGE_SIZE = 24;
+const MAX_RESOLUTION_PROBES = 12;
+const RESOLUTION_PROBE_CONCURRENCY = 3;
+
+interface ResolutionProbeSession {
+  requestId: number;
+  signal: AbortSignal;
+  queue: ResolutionProbeTarget[];
+  active: number;
+}
 
 export default function SearchScreen() {
   const [keyword, setKeyword] = useState("");
@@ -41,11 +65,22 @@ export default function SearchScreen() {
   const [error, setError] = useState<string | null>(null);
   const [lastSubmittedTerm, setLastSubmittedTerm] = useState("");
   const [isInputFocused, setIsInputFocused] = useState(false);
+  const [isRefining, setIsRefining] = useState(false);
+  const [refineFailed, setRefineFailed] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(SEARCH_PAGE_SIZE);
+  const [probingResolutionKeys, setProbingResolutionKeys] = useState<Set<string>>(() => new Set());
+  const [focusFirstCardTick, setFocusFirstCardTick] = useState(0);
+  const [tvPreferredFocusKey, setTvPreferredFocusKey] = useState<string | null>(null);
   const textInputRef = useRef<TextInput>(null);
   const firstCardRef = useRef<View>(null);
   const requestIdRef = useRef(0);
   const lastSubmittedTermRef = useRef("");
   const mountedRef = useRef(true);
+  const probeAbortControllerRef = useRef<AbortController | null>(null);
+  const probeSessionRef = useRef<ResolutionProbeSession | null>(null);
+  const probedGroupKeysRef = useRef<Set<string>>(new Set());
+  const resolutionByGroupKeyRef = useRef<Map<string, string>>(new Map());
+  const focusedFirstCardForSearchRef = useRef(false);
 
   const { showModal: showRemoteModal, lastMessage, targetPage, clearMessage } = useRemoteControlStore();
   const { remoteInputEnabled } = useSettingsStore();
@@ -86,6 +121,9 @@ export default function SearchScreen() {
     return () => {
       mountedRef.current = false;
       requestIdRef.current += 1;
+      probeAbortControllerRef.current?.abort();
+      probeAbortControllerRef.current = null;
+      probeSessionRef.current = null;
     };
   }, []);
 
@@ -105,44 +143,219 @@ export default function SearchScreen() {
     };
   }, [isTV]);
 
+  const isProbeSessionActive = (session: ResolutionProbeSession) =>
+    mountedRef.current &&
+    probeSessionRef.current === session &&
+    session.requestId === requestIdRef.current &&
+    !session.signal.aborted;
+
+  function drainResolutionProbeQueue(session: ResolutionProbeSession) {
+    if (!isProbeSessionActive(session)) return;
+
+    while (session.active < RESOLUTION_PROBE_CONCURRENCY && session.queue.length > 0) {
+      const target = session.queue.shift();
+      if (!target) break;
+      session.active += 1;
+
+      void (async () => {
+        let resolution: string | null = null;
+        try {
+          const probe = await probeStream(target.url, session.signal, "proxy", {
+            resolutionOnly: true,
+          });
+          resolution = probe.resolution ?? null;
+        } catch (err) {
+          if ((err as Error)?.name !== "AbortError") {
+            logger.debug(`Resolution probe failed for ${target.key}`, err);
+          }
+        } finally {
+          session.active = Math.max(0, session.active - 1);
+        }
+
+        if (!isProbeSessionActive(session)) return;
+
+        const probedResolution = resolution;
+        if (probedResolution) {
+          resolutionByGroupKeyRef.current.set(target.key, probedResolution);
+          setGroups((prev) => applyProbedResolution(prev, target.key, probedResolution));
+        }
+
+        setProbingResolutionKeys((prev) => {
+          if (!prev.has(target.key)) return prev;
+          const next = new Set(prev);
+          next.delete(target.key);
+          return next;
+        });
+
+        drainResolutionProbeQueue(session);
+      })();
+    }
+  }
+
+  function enqueueResolutionProbes(nextGroups: MediaGroup[], session: ResolutionProbeSession) {
+    if (!isProbeSessionActive(session)) return;
+
+    const remainingBudget = MAX_RESOLUTION_PROBES - probedGroupKeysRef.current.size;
+    if (remainingBudget <= 0) return;
+
+    const targets = selectResolutionProbeTargets(
+      nextGroups,
+      probedGroupKeysRef.current,
+      remainingBudget,
+    );
+    if (targets.length === 0) return;
+
+    targets.forEach((target) => probedGroupKeysRef.current.add(target.key));
+    setProbingResolutionKeys((prev) => {
+      const next = new Set(prev);
+      targets.forEach((target) => next.add(target.key));
+      return next;
+    });
+
+    session.queue.push(...targets);
+    drainResolutionProbeQueue(session);
+  }
+
+  const presentGroups = (
+    nextGroups: MediaGroup[],
+    session: ResolutionProbeSession,
+    phase: "fast" | "full",
+  ) => {
+    setGroups(nextGroups);
+    enqueueResolutionProbes(nextGroups, session);
+
+    if (phase === "fast") {
+      setLoading(false);
+      setIsRefining(true);
+      setRefineFailed(false);
+    } else {
+      setIsRefining(false);
+      setRefineFailed(false);
+      setLoading(false);
+    }
+
+    if (isTV && nextGroups.length > 0 && !focusedFirstCardForSearchRef.current) {
+      focusedFirstCardForSearchRef.current = true;
+      setTvPreferredFocusKey(nextGroups[0].key);
+      setFocusFirstCardTick((tick) => tick + 1);
+    }
+  };
+
   const handleSearch = async (searchText?: string) => {
     const term = (typeof searchText === "string" ? searchText : keyword).trim();
+    const requestId = ++requestIdRef.current;
+
+    probeAbortControllerRef.current?.abort();
+    probeAbortControllerRef.current = null;
+    probeSessionRef.current = null;
+    probedGroupKeysRef.current = new Set();
+    resolutionByGroupKeyRef.current = new Map();
+    setProbingResolutionKeys(new Set());
+
     if (!term) {
-      requestIdRef.current += 1;
       lastSubmittedTermRef.current = "";
+      focusedFirstCardForSearchRef.current = false;
       setLastSubmittedTerm("");
       setLoading(false);
+      setIsRefining(false);
+      setRefineFailed(false);
       setError(null);
       setGroups([]);
+      setVisibleCount(SEARCH_PAGE_SIZE);
+      setTvPreferredFocusKey(null);
       Keyboard.dismiss();
       return;
     }
 
     lastSubmittedTermRef.current = term;
     setLastSubmittedTerm(term);
-    const requestId = ++requestIdRef.current;
     Keyboard.dismiss();
     setLoading(true);
     setError(null);
+    setIsRefining(false);
+    setRefineFailed(false);
     setGroups([]);
+    setVisibleCount(SEARCH_PAGE_SIZE);
+    focusedFirstCardForSearchRef.current = false;
+    setTvPreferredFocusKey(null);
+
+    const controller = new AbortController();
+    probeAbortControllerRef.current = controller;
+    const probeSession: ResolutionProbeSession = {
+      requestId,
+      signal: controller.signal,
+      queue: [],
+      active: 0,
+    };
+    probeSessionRef.current = probeSession;
+
+    const isCurrent = () => mountedRef.current && requestId === requestIdRef.current;
+    let fastResults: SearchResult[] = [];
+    let hasFastGroups = false;
 
     try {
-      const response = await api.searchVideos(term);
-      if (!mountedRef.current || requestId !== requestIdRef.current) return;
-      const nextGroups = groupSearchResults(response.results || []);
-      if (nextGroups.length > 0) {
-        setGroups(nextGroups);
-      } else {
-        setError("没有找到相关内容");
+      // Stage 1: show fast grouped results as soon as they arrive.
+      try {
+        const fastResponse = await api.searchVideos(term, { fast: true });
+        if (!isCurrent()) return;
+
+        fastResults = Array.isArray(fastResponse?.results) ? fastResponse.results : [];
+        const fastGroups = overlayKnownResolutions(
+          groupSearchResults(fastResults),
+          resolutionByGroupKeyRef.current,
+        );
+        if (fastGroups.length > 0) {
+          hasFastGroups = true;
+          presentGroups(fastGroups, probeSession, "fast");
+        }
+      } catch (fastErr) {
+        if (!isCurrent()) return;
+        logger.debug("Fast search failed, continuing with full search:", fastErr);
       }
-    } catch (err) {
-      if (!mountedRef.current || requestId !== requestIdRef.current) return;
-      setError("搜索失败，请稍后重试。");
-      logger.info("Search failed:", err);
-    } finally {
-      if (mountedRef.current && requestId === requestIdRef.current) {
+
+      if (!isCurrent()) return;
+
+      // Stage 2: request full aggregation in the background, preserving fast-only results.
+      try {
+        const fullResponse = await api.searchVideos(term);
+        if (!isCurrent()) return;
+
+        const fullResults = Array.isArray(fullResponse?.results) ? fullResponse.results : [];
+        const mergedGroups = overlayKnownResolutions(
+          groupSearchResults(mergeSearchResults(fullResults, fastResults)),
+          resolutionByGroupKeyRef.current,
+        );
+
+        if (mergedGroups.length > 0) {
+          presentGroups(mergedGroups, probeSession, "full");
+        } else if (hasFastGroups) {
+          setIsRefining(false);
+          setRefineFailed(false);
+          setLoading(false);
+        } else {
+          setGroups([]);
+          setIsRefining(false);
+          setRefineFailed(false);
+          setError("没有找到相关内容");
+          setLoading(false);
+        }
+      } catch (fullErr) {
+        if (!isCurrent()) return;
+        logger.info("Search failed:", fullErr);
+        setIsRefining(false);
+        if (hasFastGroups) {
+          setRefineFailed(true);
+        } else {
+          setError("搜索失败，请稍后重试。");
+        }
         setLoading(false);
       }
+    } catch (err) {
+      if (!isCurrent()) return;
+      logger.info("Search failed:", err);
+      setIsRefining(false);
+      setError("搜索失败，请稍后重试。");
+      setLoading(false);
     }
   };
 
@@ -157,30 +370,57 @@ export default function SearchScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastMessage, targetPage]);
 
-  // 结果到达后把 TV 焦点落到第一张聚合卡片上。
+  // 新查询首次展示结果时把 TV 焦点落到第一张卡片，后台聚合/补清晰度不重复抢焦点。
   useEffect(() => {
-    if (!isTV || groups.length === 0) return;
+    if (!isTV || focusFirstCardTick === 0) return;
 
     let timer: ReturnType<typeof setTimeout> | null = null;
     const raf = requestAnimationFrame(() => {
       firstCardRef.current?.focus();
       timer = setTimeout(() => {
         firstCardRef.current?.focus();
+        setTvPreferredFocusKey(null);
       }, 120);
     });
     return () => {
       cancelAnimationFrame(raf);
       if (timer) clearTimeout(timer);
     };
-  }, [isTV, groups]);
+  }, [isTV, focusFirstCardTick]);
+
+  const visibleGroups = useMemo(
+    () => groups.slice(0, visibleCount),
+    [groups, visibleCount],
+  );
 
   const rows = useMemo(() => {
     const next: MediaGroup[][] = [];
-    for (let i = 0; i < groups.length; i += columns) {
-      next.push(groups.slice(i, i + columns));
+    for (let i = 0; i < visibleGroups.length; i += columns) {
+      next.push(visibleGroups.slice(i, i + columns));
     }
     return next;
-  }, [groups, columns]);
+  }, [visibleGroups, columns]);
+
+  const hasMoreGroups = visibleCount < groups.length;
+
+  const loadMoreGroups = useCallback(() => {
+    setVisibleCount((prev) =>
+      prev < groups.length ? Math.min(groups.length, prev + SEARCH_PAGE_SIZE) : prev,
+    );
+  }, [groups.length]);
+
+  const handleResultsScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const { layoutMeasurement, contentOffset, contentSize } = event.nativeEvent;
+      if (
+        contentOffset.y + layoutMeasurement.height >=
+        contentSize.height - layoutMeasurement.height * 0.4
+      ) {
+        loadMoreGroups();
+      }
+    },
+    [loadMoreGroups],
+  );
 
   const aggregatedSourceCount = useMemo(() => {
     const sources = new Set<string>();
@@ -289,6 +529,8 @@ export default function SearchScreen() {
         contentContainerStyle={dynamicStyles.resultsContent}
         showsVerticalScrollIndicator={!isTV}
         keyboardShouldPersistTaps="handled"
+        onScroll={handleResultsScroll}
+        scrollEventThrottle={100}
       >
         <View style={dynamicStyles.summaryRow}>
           <ThemedText style={dynamicStyles.summaryTitle} numberOfLines={1}>
@@ -309,7 +551,12 @@ export default function SearchScreen() {
                     width={cardWidth}
                     posterHeight={posterHeight}
                     isTV={isTV}
-                    hasTVPreferredFocus={isTV && index === 0}
+                    hasTVPreferredFocus={
+                      isTV && index === 0 && tvPreferredFocusKey === group.key
+                    }
+                    resolutionPending={
+                      probingResolutionKeys.has(group.key) && !group.resolution
+                    }
                     onPress={openGroup}
                   />
                 </View>
@@ -317,6 +564,24 @@ export default function SearchScreen() {
             })}
           </View>
         ))}
+        {isTV && hasMoreGroups ? (
+          <View style={dynamicStyles.loadMoreRow}>
+            <Pressable
+              focusable
+              onPress={loadMoreGroups}
+              accessibilityRole="button"
+              accessibilityLabel="加载更多"
+              style={({ focused, pressed }) => [
+                dynamicStyles.loadMoreButton,
+                focused && dynamicStyles.loadMoreButtonFocused,
+                pressed && dynamicStyles.loadMoreButtonPressed,
+              ]}
+            >
+              <ThemedText style={dynamicStyles.loadMoreButtonText}>加载更多</ThemedText>
+              <ChevronDown size={24} color="#ffffff" />
+            </Pressable>
+          </View>
+        ) : null}
       </ScrollView>
     );
   };
@@ -368,13 +633,50 @@ export default function SearchScreen() {
         )}
       </View>
 
+      {isRefining || refineFailed ? (
+        <View style={dynamicStyles.refineBanner}>
+          {isRefining ? (
+            <ActivityIndicator
+              size="small"
+              color={Colors.dark.primary}
+              style={dynamicStyles.refineSpinner}
+            />
+          ) : null}
+          <ThemedText style={dynamicStyles.refineText} numberOfLines={2}>
+            {isRefining
+              ? `已先显示 ${groups.length} 部影片 · 后台继续聚合`
+              : `已先显示 ${groups.length} 部影片 · 完整聚合失败`}
+          </ThemedText>
+          {refineFailed ? (
+            <Pressable
+              focusable
+              onPress={handleRetry}
+              accessibilityRole="button"
+              accessibilityLabel="重试完整聚合"
+              style={({ focused, pressed }) => [
+                dynamicStyles.refineRetryButton,
+                focused && dynamicStyles.refineRetryButtonFocused,
+                pressed && dynamicStyles.refineRetryButtonPressed,
+              ]}
+            >
+              <ThemedText style={dynamicStyles.refineRetryText}>重试</ThemedText>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
       {renderResults()}
       <RemoteControlModal />
     </ThemedView>
   );
 
   if (deviceType === "tv") {
-    return content;
+    return (
+      <ThemedView style={dynamicStyles.tvRoot}>
+        <TvTopBar />
+        {content}
+      </ThemedView>
+    );
   }
 
   return (
@@ -401,6 +703,9 @@ const createResponsiveStyles = ({
   minTouchTarget: number;
 }) =>
   StyleSheet.create({
+    tvRoot: {
+      flex: 1,
+    },
     container: {
       flex: 1,
       paddingHorizontal: 0,
@@ -455,6 +760,50 @@ const createResponsiveStyles = ({
       alignItems: "center",
       borderRadius: 8,
     },
+    refineBanner: {
+      flexDirection: "row",
+      alignItems: "center",
+      marginHorizontal: horizontalPadding,
+      marginBottom: isTV ? spacing : spacing / 2,
+      paddingHorizontal: isTV ? 16 : 12,
+      paddingVertical: isTV ? 10 : 8,
+      borderRadius: 8,
+      backgroundColor: "#17221c",
+      borderWidth: 1,
+      borderColor: "rgba(99, 255, 177, 0.2)",
+    },
+    refineSpinner: {
+      marginRight: 10,
+    },
+    refineText: {
+      flex: 1,
+      color: "#c8d3cd",
+      fontSize: isTV ? 18 : isMobile ? 12 : 14,
+      lineHeight: isTV ? 24 : isMobile ? 17 : 19,
+    },
+    refineRetryButton: {
+      marginLeft: 12,
+      minHeight: isTV ? minTouchTarget : 36,
+      paddingHorizontal: 14,
+      borderRadius: 6,
+      borderWidth: 2,
+      borderColor: "transparent",
+      justifyContent: "center",
+      alignItems: "center",
+      backgroundColor: "rgba(255, 255, 255, 0.08)",
+    },
+    refineRetryButtonFocused: {
+      borderColor: Colors.dark.primary,
+      backgroundColor: "#202b25",
+    },
+    refineRetryButtonPressed: {
+      opacity: 0.86,
+    },
+    refineRetryText: {
+      color: "#ffffff",
+      fontSize: isTV ? 18 : 13,
+      fontWeight: "600",
+    },
     resultsFlex: {
       flex: 1,
     },
@@ -482,6 +831,36 @@ const createResponsiveStyles = ({
     row: {
       flexDirection: "row",
       alignItems: "flex-start",
+    },
+    loadMoreRow: {
+      alignItems: "center",
+      marginTop: spacing / 2,
+      marginBottom: spacing,
+    },
+    loadMoreButton: {
+      minWidth: isTV ? 220 : 160,
+      minHeight: isTV ? minTouchTarget : 44,
+      paddingHorizontal: 20,
+      borderRadius: 8,
+      borderWidth: 2,
+      borderColor: "transparent",
+      backgroundColor: "#1c1d21",
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    loadMoreButtonFocused: {
+      borderColor: Colors.dark.primary,
+      backgroundColor: "#202b25",
+    },
+    loadMoreButtonPressed: {
+      opacity: 0.86,
+    },
+    loadMoreButtonText: {
+      color: "#ffffff",
+      fontSize: isTV ? 18 : 14,
+      fontWeight: "600",
+      marginRight: 8,
     },
     stateContainer: {
       flex: 1,

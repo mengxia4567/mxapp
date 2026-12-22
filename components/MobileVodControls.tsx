@@ -23,6 +23,7 @@ import {
   Rewind,
   FastForward,
   Wifi,
+  Scissors,
 } from "lucide-react-native";
 import usePlayerStore from "@/stores/playerStore";
 import useDetailStore from "@/stores/detailStore";
@@ -68,12 +69,15 @@ export default function MobileVodControls({ isFullscreen, onToggleFullscreen, on
     episodes,
     currentEpisodeIndex,
     playbackRate,
+    introEndTime,
     togglePlayPause,
     seek,
     playEpisode,
+    skipIntro,
     setShowEpisodeModal,
     setShowSourceModal,
     setShowSpeedModal,
+    setShowIntroOutroModal,
     vodPath,
     setVodPath,
   } = usePlayerStore();
@@ -301,6 +305,8 @@ export default function MobileVodControls({ isFullscreen, onToggleFullscreen, on
   );
 
   const hasNext = currentEpisodeIndex < (episodes.length || 0) - 1;
+  const showSkipIntro =
+    loaded && !loadFailed && !!introEndTime && introEndTime > 0 && position < introEndTime;
   const title = `${detail?.title ?? ""}${episodes[currentEpisodeIndex]?.title ? ` - ${episodes[currentEpisodeIndex].title}` : ""}`;
   const padL = Math.max(insets.left, 12);
   const padR = Math.max(insets.right, 12);
@@ -359,6 +365,22 @@ export default function MobileVodControls({ isFullscreen, onToggleFullscreen, on
         </View>
       ) : null}
 
+      {!visible && showSkipIntro ? (
+        <TouchableOpacity
+          style={[
+            styles.skipIntroFloating,
+            { right: padR, bottom: Math.max(insets.bottom, 10) + 24 },
+          ]}
+          onPress={() => {
+            skipIntro();
+            show();
+          }}
+          accessibilityLabel={`跳过片头 ${formatTime(introEndTime!)}`}
+        >
+          <Text style={styles.skipIntroTxt}>跳过片头 {formatTime(introEndTime!)}</Text>
+        </TouchableOpacity>
+      ) : null}
+
       {visible ? (
         <>
           <View style={[styles.top, { paddingTop: Math.max(insets.top, 8), paddingLeft: padL, paddingRight: padR }]}>
@@ -402,6 +424,16 @@ export default function MobileVodControls({ isFullscreen, onToggleFullscreen, on
               { paddingBottom: Math.max(insets.bottom, 10), paddingLeft: padL, paddingRight: padR },
             ]}
           >
+            {showSkipIntro ? (
+              <TouchableOpacity
+                style={styles.skipIntroBtn}
+                onPress={act(skipIntro)}
+                accessibilityLabel={`跳过片头 ${formatTime(introEndTime!)}`}
+              >
+                <Text style={styles.skipIntroTxt}>跳过片头 {formatTime(introEndTime!)}</Text>
+              </TouchableOpacity>
+            ) : null}
+
             <View style={styles.seekRow}>
               <Text style={styles.time}>{formatTime(dragRatio != null ? dragRatio * duration : position)}</Text>
               <View
@@ -444,6 +476,9 @@ export default function MobileVodControls({ isFullscreen, onToggleFullscreen, on
                 onPress={act(() => hasNext && playEpisode(currentEpisodeIndex + 1))}
               >
                 <SkipForward size={22} color={hasNext ? "#fff" : "#666"} />
+              </BarBtn>
+              <BarBtn label="片头片尾" onPress={act(() => setShowIntroOutroModal(true))}>
+                <Scissors size={22} color="#fff" />
               </BarBtn>
               {isFullscreen ? (
                 <BarBtn label={`比例·${ASPECT_LABEL[aspectMode]}`} onPress={act(cycleAspect)}>
@@ -526,6 +561,22 @@ const styles = StyleSheet.create({
     paddingTop: 14,
     backgroundColor: "rgba(0,0,0,0.5)",
   },
+  skipIntroBtn: {
+    alignSelf: "flex-end",
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 6,
+    backgroundColor: "rgba(0, 187, 94, 0.9)",
+    marginBottom: 6,
+  },
+  skipIntroFloating: {
+    position: "absolute",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 6,
+    backgroundColor: "rgba(0, 187, 94, 0.9)",
+  },
+  skipIntroTxt: { color: "#fff", fontSize: 12, fontWeight: "600" },
   seekRow: { flexDirection: "row", alignItems: "center" },
   time: { color: "#fff", fontSize: 12, width: 52, textAlign: "center" },
   trackHit: { flex: 1, height: 36, justifyContent: "center" },
@@ -575,7 +626,14 @@ const styles = StyleSheet.create({
   failRow: { flexDirection: "row", gap: 16, marginTop: 20 },
   failBtn: { minWidth: 96, paddingVertical: 10, borderRadius: 8, backgroundColor: "#00bb5e", alignItems: "center" },
   failBtnTxt: { color: "#fff", fontSize: 15, fontWeight: "600" },
-  btnRow: { flexDirection: "row", justifyContent: "space-around", marginTop: 4 },
-  btn: { alignItems: "center", minWidth: 56, paddingVertical: 4 },
+  btnRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "center",
+    columnGap: 14,
+    rowGap: 4,
+    marginTop: 4,
+  },
+  btn: { alignItems: "center", minWidth: 52, paddingVertical: 4 },
   btnTxt: { color: "#fff", fontSize: 11, marginTop: 2 },
 });

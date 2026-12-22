@@ -1,2 +1,2 @@
-// 自定义入口：在 expo-router 之外多注册一个 RNTP 后台播放服务（通知栏/锁屏/线控）
+// 自定义入口：只启动 expo-router；音乐模块已下线，不再注册 RNTP 后台服务。
 import "expo-router/entry";

@@ -20,6 +20,8 @@ const STORAGE_KEYS = {
 export type PlayRecord = ApiPlayRecord & {
   introEndTime?: number;
   outroStartTime?: number;
+  autoSkipIntro?: boolean;
+  autoSkipOutro?: boolean;
 };
 export type Favorite = ApiFavorite;
 
@@ -27,6 +29,8 @@ export interface PlayerSettings {
   introEndTime?: number;
   outroStartTime?: number;
   playbackRate?: number;
+  autoSkipIntro?: boolean;
+  autoSkipOutro?: boolean;
 }
 
 export interface AppSettings {
@@ -39,6 +43,8 @@ export interface AppSettings {
     };
   };
   m3uUrl: string;
+  /** 允许点播切到后台后继续播放声音（默认关闭） */
+  backgroundPlaybackEnabled?: boolean;
   /** 点播流代理地址（可选）；为空则走服务器 /api/proxy/vod/m3u8（服务端 302） */
   vodProxyUrl?: string;
   /** 点播流代理访问令牌（可选，配合 vodProxyUrl 使用） */
@@ -76,11 +82,11 @@ export class PlayerSettingsManager {
   static async save(source: string, id: string, settings: PlayerSettings): Promise<void> {
     const allSettings = await this.getAll();
     const key = generateKey(source, id);
-    // Only save if there are actual values to save
-    if (settings.introEndTime !== undefined || settings.outroStartTime !== undefined || settings.playbackRate !== undefined) {
-      allSettings[key] = { ...allSettings[key], ...settings };
+    const nextSettings = { ...allSettings[key], ...settings };
+    // Only keep the key when there are actual values left after applying clears.
+    if (Object.values(nextSettings).some((value) => value !== undefined)) {
+      allSettings[key] = nextSettings;
     } else {
-      // If all are undefined, remove the key
       delete allSettings[key];
     }
     await AsyncStorage.setItem(STORAGE_KEYS.PLAYER_SETTINGS, JSON.stringify(allSettings));
@@ -215,10 +221,15 @@ export class PlayRecordManager {
 
   static async save(source: string, id: string, record: Omit<PlayRecord, "save_time">): Promise<void> {
     const key = generateKey(source, id);
-    const { introEndTime, outroStartTime, ...apiRecord } = record;
+    const { introEndTime, outroStartTime, autoSkipIntro, autoSkipOutro, ...apiRecord } = record;
 
     // Player settings are always saved locally
-    await PlayerSettingsManager.save(source, id, { introEndTime, outroStartTime });
+    await PlayerSettingsManager.save(source, id, {
+      introEndTime,
+      outroStartTime,
+      ...(autoSkipIntro !== undefined ? { autoSkipIntro } : {}),
+      ...(autoSkipOutro !== undefined ? { autoSkipOutro } : {}),
+    });
 
     if (this.getStorageType() === "localstorage") {
       const allRecords = await this.getAll();
@@ -333,6 +344,7 @@ export class SettingsManager {
         sources: {},
       },
       m3uUrl: "",
+      backgroundPlaybackEnabled: false,
       vodProxyUrl: "",
       vodProxyToken: "",
     };

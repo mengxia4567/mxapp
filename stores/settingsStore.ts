@@ -13,6 +13,7 @@ interface SettingsState {
   vodProxyUrl: string;
   vodProxyToken: string;
   remoteInputEnabled: boolean;
+  backgroundPlaybackEnabled: boolean;
   videoSource: {
     enabledAll: boolean;
     sources: {
@@ -29,6 +30,7 @@ interface SettingsState {
   setVodProxyUrl: (url: string) => void;
   setVodProxyToken: (token: string) => void;
   setRemoteInputEnabled: (enabled: boolean) => void;
+  setBackgroundPlaybackEnabled: (enabled: boolean) => void;
   saveSettings: () => Promise<void>;
   setVideoSource: (config: { enabledAll: boolean; sources: { [key: string]: boolean } }) => void;
   showModal: () => void;
@@ -42,6 +44,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   vodProxyToken: "",
   liveStreamSources: [],
   remoteInputEnabled: false,
+  backgroundPlaybackEnabled: false,
   isModalVisible: false,
   serverConfig: null,
   isLoadingServerConfig: false,
@@ -57,6 +60,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       vodProxyUrl: settings.vodProxyUrl || "",
       vodProxyToken: settings.vodProxyToken || "",
       remoteInputEnabled: settings.remoteInputEnabled || false,
+      backgroundPlaybackEnabled: settings.backgroundPlaybackEnabled || false,
       videoSource: settings.videoSource || {
         enabledAll: true,
         sources: {},
@@ -94,9 +98,18 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     api.setVodProxy(get().vodProxyUrl, token);
   },
   setRemoteInputEnabled: (enabled) => set({ remoteInputEnabled: enabled }),
+  setBackgroundPlaybackEnabled: (enabled) => set({ backgroundPlaybackEnabled: enabled }),
   setVideoSource: (config) => set({ videoSource: config }),
   saveSettings: async () => {
-    const { apiBaseUrl, m3uUrl, remoteInputEnabled, videoSource, vodProxyUrl, vodProxyToken } = get();
+    const {
+      apiBaseUrl,
+      m3uUrl,
+      remoteInputEnabled,
+      backgroundPlaybackEnabled,
+      videoSource,
+      vodProxyUrl,
+      vodProxyToken,
+    } = get();
     const currentSettings = await SettingsManager.get()
     const currentApiBaseUrl = currentSettings.apiBaseUrl;
     let processedApiBaseUrl = apiBaseUrl.trim();
@@ -122,6 +135,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       apiBaseUrl: processedApiBaseUrl,
       m3uUrl,
       remoteInputEnabled,
+      backgroundPlaybackEnabled,
       videoSource,
       vodProxyUrl: (vodProxyUrl || "").trim(),
       vodProxyToken: (vodProxyToken || "").trim(),

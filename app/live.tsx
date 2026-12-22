@@ -27,6 +27,7 @@ import { Colors } from "@/constants/Colors";
 import { getCommonResponsiveStyles } from "@/utils/ResponsiveStyles";
 import ResponsiveNavigation from "@/components/navigation/ResponsiveNavigation";
 import ResponsiveHeader from "@/components/navigation/ResponsiveHeader";
+import TvTopBar from "@/components/navigation/TvTopBar";
 import { DeviceUtils } from "@/utils/DeviceUtils";
 import { ThemedText } from "@/components/ThemedText";
 import { useBackToHome } from "@/hooks/useBackToHome";
@@ -35,6 +36,9 @@ import { useVideoFit } from "@/hooks/useVideoFit";
 import { useVideoSession } from "@/hooks/useVideoSession";
 import { usePathname, useRouter, useFocusEffect } from "expo-router";
 import { navigateTopLevel } from "@/utils/topLevelNav";
+
+const MISSING_M3U_MESSAGE =
+  "请前往「设置 → 直播源」填写订阅地址，例如：https://你的服务器/live/tv.m3u";
 
 export default function LiveScreen() {
   const { m3uUrl } = useSettingsStore();
@@ -61,7 +65,10 @@ export default function LiveScreen() {
   const [channelFilter, setChannelFilter] = useState("");
   /** 当前分组下标（TV 列表内左右键切分组用） */
   const currentGroupIndex = Math.max(0, channelGroups.indexOf(selectedGroup));
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(() => Boolean(m3uUrl.trim()));
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [lastLoadedAt, setLastLoadedAt] = useState<number | null>(null);
   const [isChannelListVisible, setIsChannelListVisible] = useState(false);
   /** TV：列表里当前高亮的频道下标（用于右侧实时预览，不影响正在播放的频道） */
   const [previewIndex, setPreviewIndex] = useState(0);
@@ -175,31 +182,90 @@ export default function LiveScreen() {
     return () => sub.remove();
   }, []);
 
-  useEffect(() => {
-    const loadChannels = async () => {
-      if (!m3uUrl) return;
-      setIsLoading(true);
-      const parsedChannels = await fetchAndParseM3u(m3uUrl);
-      // 主/备源归并：一个频道一条，sources[0] 为主源
-      const grouped = groupLiveChannels(parsedChannels);
-      setGroupedChannels(grouped.groups);
-      setChannelGroups(grouped.groupNames);
-      setSelectedGroup(grouped.groupNames[0] || "");
-      setCurrentChannelIndex(0);
-      setCurrentSourceIndex(0);
-
-      const first = (grouped.groups[grouped.groupNames[0] || ""] || [])[0];
-      if (first) showChannelTitle(first.name);
-      setIsLoading(false);
-    };
-    loadChannels();
-  }, [m3uUrl]);
-
-  const showChannelTitle = (title: string) => {
+  const showChannelTitle = useCallback((title: string) => {
     setChannelTitle(title);
     if (titleTimer.current) clearTimeout(titleTimer.current);
     titleTimer.current = setTimeout(() => setChannelTitle(null), 3000);
-  };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (titleTimer.current) clearTimeout(titleTimer.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+
+    if (!m3uUrl || !m3uUrl.trim()) {
+      setIsLoading(false);
+      setLoadError(MISSING_M3U_MESSAGE);
+      setGroupedChannels({});
+      setChannelGroups([]);
+      setSelectedGroup("");
+      setCurrentChannelIndex(0);
+      setCurrentSourceIndex(0);
+      setPreviewIndex(0);
+      setChannelFilter("");
+      setLiveFailed(false);
+      setIsChannelListVisible(false);
+      setIsSourcePanelVisible(false);
+      return () => {
+        alive = false;
+      };
+    }
+
+    setIsLoading(true);
+    setLoadError(null);
+
+    (async () => {
+      try {
+        const parsedChannels = await fetchAndParseM3u(m3uUrl);
+        if (!alive) return;
+
+        // 主/备源归并：一个频道一条，sources[0] 为主源
+        const grouped = groupLiveChannels(parsedChannels);
+        if (grouped.groupNames.length === 0) {
+          throw new Error("直播源解析失败：未找到可播放频道，请检查订阅地址格式");
+        }
+
+        setGroupedChannels(grouped.groups);
+        setChannelGroups(grouped.groupNames);
+        setSelectedGroup(grouped.groupNames[0] || "");
+        setCurrentChannelIndex(0);
+        setCurrentSourceIndex(0);
+        setPreviewIndex(0);
+        setChannelFilter("");
+        setLiveFailed(false);
+        setLastLoadedAt(Date.now());
+        autoHealRef.current = { key: "", tried: 0 };
+
+        const first = (grouped.groups[grouped.groupNames[0] || ""] || [])[0];
+        if (first) showChannelTitle(first.name);
+      } catch (error) {
+        if (!alive) return;
+        const message =
+          error instanceof Error && error.message.trim()
+            ? error.message
+            : "直播源加载失败，请检查网络连接和订阅地址";
+        setLoadError(message);
+      } finally {
+        if (alive) setIsLoading(false);
+      }
+    })();
+
+    return () => {
+      alive = false;
+    };
+  }, [m3uUrl, reloadNonce, showChannelTitle]);
+
+  const reloadChannels = useCallback(() => {
+    setReloadNonce((n) => n + 1);
+  }, []);
+
+  const goToSettings = useCallback(() => {
+    navigateTopLevel(router, "/settings", pathname);
+  }, [router, pathname]);
 
   /** 切频道：新频道一律回到主源（避免带着上一个频道的备源下标串台） */
   const handleSelectChannel = (entry: ChannelEntry, index: number) => {
@@ -240,7 +306,7 @@ export default function LiveScreen() {
       }
     }, 1200);
     return () => clearTimeout(timer);
-  }, [liveFailed, currentEntry, currentSources.length, livePath, liveDirectUrl]);
+  }, [liveFailed, currentEntry, currentSources.length, livePath, liveDirectUrl, showChannelTitle]);
 
   /** 切换当前频道的播放源（0 = 主源，>0 = 备源） */
   const handleSelectSource = (index: number) => {
@@ -265,7 +331,7 @@ export default function LiveScreen() {
       setCurrentSourceIndex(0);
       showChannelTitle(list[newIndex].name);
     },
-    [currentGroupChannels, currentChannelIndex],
+    [currentGroupChannels, currentChannelIndex, showChannelTitle],
   );
 
   const changeChannelRef = useRef(changeChannel);
@@ -273,8 +339,8 @@ export default function LiveScreen() {
 
   /** 遥控器「上」键：打开当前频道的源选择（手动切备源） */
   const openSourcePanel = useCallback(() => {
-    if (currentSources.length > 0) setIsSourcePanelVisible(true);
-  }, [currentSources.length]);
+    if (m3uUrl && currentSources.length > 0) setIsSourcePanelVisible(true);
+  }, [m3uUrl, currentSources.length]);
 
   /** 列表内切分组（左右键）：换组后回到该组第一个频道 */
   const changeGroup = useCallback(
@@ -292,12 +358,12 @@ export default function LiveScreen() {
       setPreviewIndex(0);
       showChannelTitle(channelGroups[next]);
     },
-    [channelGroups, selectedGroup],
+    [channelGroups, selectedGroup, showChannelTitle],
   );
 
   const handleTVEvent = useCallback(
     (event: HWEvent) => {
-      if (deviceType !== "tv") return;
+      if (deviceType !== "tv" || channelGroups.length === 0) return;
       if (isChannelListVisible) return;
       if (event.eventType === "down") {
         setPreviewIndex(currentChannelIndex);
@@ -312,7 +378,15 @@ export default function LiveScreen() {
         else changeChannel("next");
       }
     },
-    [changeChannel, changeGroup, isChannelListVisible, deviceType, openSourcePanel, currentChannelIndex],
+    [
+      changeChannel,
+      changeGroup,
+      channelGroups.length,
+      isChannelListVisible,
+      deviceType,
+      openSourcePanel,
+      currentChannelIndex,
+    ],
   );
 
   // 只在本页聚焦时响应遥控器：从「去设置」压栈到设置页后，底下的直播页不能再抢按键
@@ -320,6 +394,85 @@ export default function LiveScreen() {
 
   // 动态样式
   const dynamicStyles = createResponsiveStyles(deviceType, spacing);
+
+  const renderLoadActions = (compact = false) => (
+    <View style={compact ? liveStyles.noticeActions : liveStyles.errorActions}>
+      <StyledButton
+        text="重新加载"
+        variant="default"
+        onPress={reloadChannels}
+        hasTVPreferredFocus={deviceType === "tv" && !liveFailed}
+        style={compact ? undefined : liveStyles.errorAction}
+        textStyle={compact ? liveStyles.noticeButtonText : undefined}
+      />
+      <StyledButton
+        text="去设置检查直播源"
+        variant="default"
+        onPress={goToSettings}
+        style={compact ? undefined : liveStyles.errorAction}
+        textStyle={compact ? liveStyles.noticeButtonText : undefined}
+      />
+    </View>
+  );
+
+  const renderErrorState = (title: string, message: string) => (
+    <View style={liveStyles.emptyWrap}>
+      <ThemedText style={liveStyles.emptyTitle}>{title}</ThemedText>
+      <ThemedText style={liveStyles.emptyDesc}>{message}</ThemedText>
+      {renderLoadActions()}
+    </View>
+  );
+
+  const renderLoadingState = () => (
+    <View style={liveStyles.emptyWrap}>
+      <ActivityIndicator size="large" />
+      <ThemedText style={liveStyles.emptyDesc}>正在加载直播源…</ThemedText>
+    </View>
+  );
+
+  const lastLoadedText = useMemo(() => {
+    if (!lastLoadedAt) return null;
+    const date = new Date(lastLoadedAt);
+    const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+    const lineCount = Object.values(groupedChannels).reduce(
+      (total, entries) => total + entries.reduce((sum, entry) => sum + entry.sources.length, 0),
+      0,
+    );
+    return `上次成功加载：今天 ${time} · ${channelGroups.length} 个频道 / ${lineCount} 条线路`;
+  }, [lastLoadedAt, channelGroups.length, groupedChannels]);
+
+  const renderLiveBanner = () => {
+    if (!isLoading && !loadError) return null;
+
+    if (isLoading && !loadError) {
+      return (
+        <View
+          style={[liveStyles.noticeContainer, deviceType === "tv" && liveStyles.noticeContainerTv]}
+          pointerEvents="none"
+        >
+          <View style={[liveStyles.noticeBanner, liveStyles.noticeBannerCompact]}>
+            <ActivityIndicator size="small" color="#fff" />
+            <Text style={liveStyles.noticeText}>正在重新加载直播源…</Text>
+          </View>
+        </View>
+      );
+    }
+
+    if (!loadError) return null;
+
+    return (
+      <View
+        style={[liveStyles.noticeContainer, deviceType === "tv" && liveStyles.noticeContainerTv]}
+        pointerEvents="box-none"
+      >
+        <View style={liveStyles.noticeBanner}>
+          <Text style={liveStyles.noticeText}>{loadError}</Text>
+          {lastLoadedText ? <Text style={liveStyles.noticeMeta}>{lastLoadedText}</Text> : null}
+          {renderLoadActions(true)}
+        </View>
+      </View>
+    );
+  };
 
   const renderLiveContent = () => (
     <>
@@ -524,31 +677,45 @@ export default function LiveScreen() {
           onRetry={() => playerRef.current?.retry()}
         />
       ) : null}
+      {renderLiveBanner()}
     </>
   );
 
+  const missingUrl = !m3uUrl || !m3uUrl.trim();
+  const hasChannels = channelGroups.length > 0;
+
+  const renderContent = () => {
+    if (missingUrl) {
+      return renderErrorState("未配置直播源", MISSING_M3U_MESSAGE);
+    }
+    if (isLoading && !hasChannels) {
+      return renderLoadingState();
+    }
+    if (!hasChannels) {
+      return renderErrorState(
+        "无法加载直播源",
+        loadError || "未获取到可播放频道，请检查直播源配置",
+      );
+    }
+    return renderLiveContent();
+  };
+
   const content = (
     <ThemedView style={[commonStyles.container, dynamicStyles.container]}>
-      {m3uUrl ? (
-        renderLiveContent()
-      ) : (
-        <View style={liveStyles.emptyWrap}>
-          <ThemedText style={liveStyles.emptyTitle}>未配置直播源</ThemedText>
-          <ThemedText style={liveStyles.emptyDesc}>
-            请到「设置 → 直播源」填写订阅地址{"\n"}例如：https://你的服务器/live/tv.m3u
-          </ThemedText>
-          <StyledButton
-            text="去设置"
-            variant="primary"
-            onPress={() => navigateTopLevel(router, "/settings", pathname)}
-          />
-        </View>
-      )}
+      {renderContent()}
     </ThemedView>
   );
 
   // 根据设备类型决定是否包装在响应式导航中
   if (deviceType === "tv") {
+    if (!hasChannels && !isLoading) {
+      return (
+        <View style={liveStyles.tvScreen}>
+          <TvTopBar />
+          {content}
+        </View>
+      );
+    }
     return content;
   }
 
@@ -674,6 +841,10 @@ const createResponsiveStyles = (deviceType: string, spacing: number) => {
 
 /** 手机端直播补充样式（2026-10-11） */
 const liveStyles = StyleSheet.create({
+  tvScreen: {
+    flex: 1,
+    backgroundColor: Colors.dark.background,
+  },
   emptyWrap: {
     flex: 1,
     alignItems: "center",
@@ -690,6 +861,69 @@ const liveStyles = StyleSheet.create({
     opacity: 0.6,
     textAlign: "center",
     lineHeight: 20,
+  },
+  errorActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 12,
+    marginTop: 8,
+  },
+  errorAction: {
+    minWidth: 160,
+  },
+  noticeContainer: {
+    position: "absolute",
+    top: 12,
+    left: 0,
+    right: 0,
+    zIndex: 30,
+    elevation: 30,
+    alignItems: "center",
+    paddingHorizontal: 12,
+  },
+  noticeContainerTv: {
+    top: 48,
+  },
+  noticeBanner: {
+    width: "100%",
+    maxWidth: 760,
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: 10,
+    backgroundColor: "rgba(11, 15, 13, 0.94)",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.16)",
+  },
+  noticeBannerCompact: {
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: 8,
+  },
+  noticeText: {
+    color: "#FFFFFF",
+    fontSize: 14,
+    lineHeight: 20,
+    textAlign: "center",
+  },
+  noticeMeta: {
+    color: "#AAB2AD",
+    fontSize: 12,
+    lineHeight: 18,
+    textAlign: "center",
+  },
+  noticeActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  noticeButtonText: {
+    fontSize: 14,
   },
   channelBtn: {
     position: "absolute",

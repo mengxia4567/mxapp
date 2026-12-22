@@ -535,7 +535,7 @@ const useDetailStore = create<DetailState>((set, get) => ({
         result.source !== currentSource &&
         !failedSources.has(result.source) &&
         result.episodes &&
-        result.episodes.length > episodeIndex,
+        result.episodes.length > 0,
     );
 
     logger.info(`[SOURCE_SELECTION] Available sources: ${availableSources.length}`);

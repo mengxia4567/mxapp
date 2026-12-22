@@ -6,10 +6,13 @@ import { lockForFullscreen, unlockAfterFullscreen } from "@/utils/fullscreenOrie
 import type { NaturalSize } from "@/utils/fullscreenPolicy";
 import { useKeepAwake } from "expo-keep-awake";
 import { ThemedView } from "@/components/ThemedView";
+import { ThemedText } from "@/components/ThemedText";
+import { StyledButton } from "@/components/StyledButton";
 import { PlayerControls } from "@/components/PlayerControls";
 import { EpisodeSelectionModal } from "@/components/EpisodeSelectionModal";
 import { SourceSelectionModal } from "@/components/SourceSelectionModal";
 import { SpeedSelectionModal } from "@/components/SpeedSelectionModal";
+import IntroOutroModal from "@/components/IntroOutroModal";
 import { SeekingBar } from "@/components/SeekingBar";
 import MobileVodControls from "@/components/MobileVodControls";
 import { useImmersiveFullscreen } from "@/hooks/useImmersiveFullscreen";
@@ -22,6 +25,7 @@ import Toast from "react-native-toast-message";
 import usePlayerStore, { selectCurrentEpisode } from "@/stores/playerStore";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import { useVideoHandlers } from "@/hooks/useVideoHandlers";
+import { useSettingsStore } from "@/stores/settingsStore";
 
 // 优化的加载动画组件
 const LoadingContainer = memo(
@@ -62,6 +66,48 @@ const createResponsiveStyles = (deviceType: string) => {
       justifyContent: "center",
       alignItems: "center",
       zIndex: 10,
+    },
+    failOverlay: {
+      ...StyleSheet.absoluteFillObject,
+      backgroundColor: "rgba(0, 0, 0, 0.84)",
+      justifyContent: "center",
+      alignItems: "center",
+      paddingHorizontal: 32,
+      zIndex: 20,
+    },
+    failTitle: {
+      color: "#ffffff",
+      fontSize: 22,
+      fontWeight: "700",
+      marginBottom: 10,
+    },
+    failDesc: {
+      color: "#b9bbc1",
+      fontSize: 15,
+      textAlign: "center",
+      marginBottom: 20,
+    },
+    failActions: {
+      flexDirection: "row",
+      gap: 16,
+    },
+    failRetryButton: {
+      minWidth: 120,
+      minHeight: 46,
+      backgroundColor: "#00bb5e",
+    },
+    failRetryText: {
+      color: "#04130b",
+      fontWeight: "700",
+    },
+    failSourceButton: {
+      minWidth: 120,
+      minHeight: 46,
+      backgroundColor: "#242a2f",
+    },
+    failSourceText: {
+      color: "#ffffff",
+      fontWeight: "600",
     },
   });
 };
@@ -117,16 +163,20 @@ export default function PlayScreen() {
   const title = videoTitle || detail?.title;
   const {
     isLoading,
+    loadFailed,
     showControls,
     // showNextEpisodeOverlay,
     initialPosition,
     introEndTime,
+    autoSkipIntro,
     playbackRate,
     setVideoRef,
     handlePlaybackStatusUpdate,
     setShowControls,
+    setShowSourceModal,
     // setShowNextEpisodeOverlay,
     reset,
+    retry,
     loadVideo,
   } = usePlayerStore();
   const currentEpisode = usePlayerStore(selectCurrentEpisode);
@@ -137,6 +187,7 @@ export default function PlayScreen() {
     currentEpisode,
     initialPosition,
     introEndTime,
+    autoSkipIntro,
     playbackRate,
     handlePlaybackStatusUpdate,
     deviceType,
@@ -201,8 +252,11 @@ export default function PlayScreen() {
 
   useEffect(() => {
     const handleAppStateChange = (nextAppState: AppStateStatus) => {
-      if (nextAppState === "background" || nextAppState === "inactive") {
-        videoRef.current?.pauseAsync();
+      if (
+        (nextAppState === "background" || nextAppState === "inactive") &&
+        !useSettingsStore.getState().backgroundPlaybackEnabled
+      ) {
+        void videoRef.current?.pauseAsync();
       }
     };
 
@@ -237,10 +291,21 @@ export default function PlayScreen() {
 
     if (isLoading) {
       timeoutId = setTimeout(() => {
-        if (usePlayerStore.getState().isLoading) {
+        const state = usePlayerStore.getState();
+        if (!state.isLoading) return;
+
+        const episode = selectCurrentEpisode(state);
+        if (!episode?.url) {
           usePlayerStore.setState({ isLoading: false });
           Toast.show({ type: "error", text1: "播放超时，请重试" });
+          return;
         }
+
+        Toast.show({
+          type: "info",
+          text1: "当前线路无响应，正在自动切换播放源",
+        });
+        void state.handleVideoError("network", episode.url);
       }, 60000); // 1 minute
     }
 
@@ -249,7 +314,7 @@ export default function PlayScreen() {
         clearTimeout(timeoutId);
       }
     };
-  }, [isLoading]);
+  }, [isLoading, reloadNonce, currentEpisode?.url]);
 
   if (!detail) {
     return <VideoLoadingAnimation showProgressBar />;
@@ -317,9 +382,36 @@ export default function PlayScreen() {
         {/* <NextEpisodeOverlay visible={showNextEpisodeOverlay} onCancel={() => setShowNextEpisodeOverlay(false)} /> */}
       </TouchableOpacity>
 
+      {deviceType === "tv" && loadFailed ? (
+        <View style={dynamicStyles.failOverlay}>
+          <ThemedText style={dynamicStyles.failTitle}>播放失败</ThemedText>
+          <ThemedText style={dynamicStyles.failDesc}>
+            所有播放源都不可用，可以重试或手动换源
+          </ThemedText>
+          <View style={dynamicStyles.failActions}>
+            <StyledButton
+              variant="ghost"
+              text="重试"
+              onPress={retry}
+              hasTVPreferredFocus
+              style={dynamicStyles.failRetryButton}
+              textStyle={dynamicStyles.failRetryText}
+            />
+            <StyledButton
+              variant="ghost"
+              text="换源"
+              onPress={() => setShowSourceModal(true)}
+              style={dynamicStyles.failSourceButton}
+              textStyle={dynamicStyles.failSourceText}
+            />
+          </View>
+        </View>
+      ) : null}
+
       <EpisodeSelectionModal />
       <SourceSelectionModal />
       <SpeedSelectionModal />
+      <IntroOutroModal />
     </ThemedView>
   );
 }

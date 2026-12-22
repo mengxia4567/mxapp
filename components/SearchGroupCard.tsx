@@ -10,12 +10,25 @@ interface SearchGroupCardProps {
   posterHeight: number;
   isTV?: boolean;
   hasTVPreferredFocus?: boolean;
+  resolutionPending?: boolean;
   onPress: (group: MediaGroup) => void;
   onFocus?: () => void;
 }
 
 const SearchGroupCard = forwardRef<View, SearchGroupCardProps>(
-  ({ group, width, posterHeight, isTV = false, hasTVPreferredFocus, onPress, onFocus }, ref) => {
+  (
+    {
+      group,
+      width,
+      posterHeight,
+      isTV = false,
+      hasTVPreferredFocus,
+      resolutionPending = false,
+      onPress,
+      onFocus,
+    },
+    ref,
+  ) => {
     const [isFocused, setIsFocused] = useState(false);
 
     const handleFocus = useCallback(() => {
@@ -28,6 +41,7 @@ const SearchGroupCard = forwardRef<View, SearchGroupCardProps>(
     }, []);
 
     const metaText = [group.year, group.typeLabel].filter(Boolean).join(" · ") || "未知";
+    const resolutionLabel = group.resolution || (resolutionPending ? "清晰度检测中" : "");
 
     return (
       <View style={{ width }}>
@@ -39,7 +53,9 @@ const SearchGroupCard = forwardRef<View, SearchGroupCardProps>(
           onFocus={handleFocus}
           onBlur={handleBlur}
           accessibilityRole="button"
-          accessibilityLabel={`${group.title}，${group.sourceCount} 个源`}
+          accessibilityLabel={`${group.title}，${group.sourceCount} 个源${
+            resolutionLabel ? `，${resolutionLabel}` : ""
+          }`}
           style={({ pressed }) => [
             styles.pressable,
             { width },
@@ -74,6 +90,18 @@ const SearchGroupCard = forwardRef<View, SearchGroupCardProps>(
                 <View style={styles.resolutionBadge}>
                   <Text style={[styles.resolutionBadgeText, isTV && styles.resolutionBadgeTextTV]}>
                     {group.resolution}
+                  </Text>
+                </View>
+              ) : resolutionPending ? (
+                <View style={[styles.resolutionBadge, styles.resolutionPendingBadge]}>
+                  <Text
+                    style={[
+                      styles.resolutionBadgeText,
+                      styles.resolutionPendingBadgeText,
+                      isTV && styles.resolutionBadgeTextTV,
+                    ]}
+                  >
+                    检测中
                   </Text>
                 </View>
               ) : null}
@@ -170,10 +198,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 3,
   },
+  resolutionPendingBadge: {
+    backgroundColor: "rgba(0, 0, 0, 0.48)",
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.2)",
+  },
   resolutionBadgeText: {
     color: "#ffffff",
     fontSize: 12,
     fontWeight: "600",
+  },
+  resolutionPendingBadgeText: {
+    color: "#c8d3cd",
   },
   resolutionBadgeTextTV: {
     fontSize: 14,

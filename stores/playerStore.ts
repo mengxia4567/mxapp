@@ -12,6 +12,8 @@ import { getVodPathSync, primeVodPathPrefs, setVodPathSync, type VodPath } from 
 primeVodPathPrefs().catch(() => undefined);
 
 const logger = Logger.withTag("PlayerStore");
+const MAX_FALLBACK_ATTEMPTS = 5;
+const INTRO_SKIP_TOLERANCE_MS = 500;
 
 // 点播链路：按源记忆，**默认代理**（代理=162，客户端到 CDN 常被防盗链/CORS 拦，代理是通用路径）；
 // 用户可在播放页手动切直连（切到直连后若失败，会自动回落代理重试一次）。
@@ -48,6 +50,7 @@ interface PlayerState {
   showEpisodeModal: boolean;
   showSourceModal: boolean;
   showSpeedModal: boolean;
+  showIntroOutroModal: boolean;
   showNextEpisodeOverlay: boolean;
   isSeeking: boolean;
   seekPosition: number;
@@ -56,6 +59,8 @@ interface PlayerState {
   playbackRate: number;
   introEndTime?: number;
   outroStartTime?: number;
+  autoSkipIntro: boolean;
+  autoSkipOutro: boolean;
   setVideoRef: (ref: RefObject<Video>) => void;
   loadVideo: (options: {
     source: string;
@@ -75,14 +80,24 @@ interface PlayerState {
   setShowEpisodeModal: (show: boolean) => void;
   setShowSourceModal: (show: boolean) => void;
   setShowSpeedModal: (show: boolean) => void;
+  setShowIntroOutroModal: (show: boolean) => void;
   setShowNextEpisodeOverlay: (show: boolean) => void;
   setPlaybackRate: (rate: number) => void;
   setIntroEndTime: () => void;
   setOutroStartTime: () => void;
+  setIntroEndTimeAt: (positionMs: number | null) => boolean;
+  setOutroStartTimeAt: (positionMs: number | null) => boolean;
+  setAutoSkipIntro: (enabled: boolean) => void;
+  setAutoSkipOutro: (enabled: boolean) => void;
+  skipIntro: () => void;
   reset: () => void;
   retry: () => void;
   _seekTimeout?: NodeJS.Timeout;
   _isRecordSaveThrottled: boolean;
+  _fallbackAttempts: number;
+  _failedPlayUrls: Set<string>;
+  _handlingVideoError: boolean;
+  _introSkippedKey: string | null;
   // Internal helper
   _savePlayRecord: (updates?: Partial<PlayRecord>, options?: { immediate?: boolean }) => void;
   handleVideoError: (errorType: "ssl" | "network" | "other", failedUrl: string) => Promise<void>;
@@ -102,6 +117,7 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
   showEpisodeModal: false,
   showSourceModal: false,
   showSpeedModal: false,
+  showIntroOutroModal: false,
   showNextEpisodeOverlay: false,
   isSeeking: false,
   seekPosition: 0,
@@ -110,8 +126,14 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
   playbackRate: 1.0,
   introEndTime: undefined,
   outroStartTime: undefined,
+  autoSkipIntro: true,
+  autoSkipOutro: true,
   _seekTimeout: undefined,
   _isRecordSaveThrottled: false,
+  _fallbackAttempts: 0,
+  _failedPlayUrls: new Set(),
+  _handlingVideoError: false,
+  _introSkippedKey: null,
 
   setVideoRef: (ref) => set({ videoRef: ref }),
 
@@ -130,6 +152,11 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
 
     set({
       isLoading: true,
+      loadFailed: false,
+      _fallbackAttempts: 0,
+      _failedPlayUrls: new Set(),
+      _handlingVideoError: false,
+      _introSkippedKey: null,
     });
 
     const needsDetailInit = !detail || !episodes || episodes.length === 0 || detail.title !== title;
@@ -226,8 +253,11 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
 
       const playerSettings = await PlayerSettingsManager.get(detail!.source, detail!.id.toString());
 
-      const initialPositionFromRecord = playRecord?.play_time ? playRecord.play_time * 1000 : 0;
       const savedPlaybackRate = playerSettings?.playbackRate || 1.0;
+      const introEndTime = playRecord?.introEndTime ?? playerSettings?.introEndTime;
+      const outroStartTime = playRecord?.outroStartTime ?? playerSettings?.outroStartTime;
+      const autoSkipIntro = playRecord?.autoSkipIntro ?? playerSettings?.autoSkipIntro ?? true;
+      const autoSkipOutro = playRecord?.autoSkipOutro ?? playerSettings?.autoSkipOutro ?? true;
 
       const path = getVodPathSync(detail!.source);
       const mappedEpisodes = episodes.map((ep, index) => ({
@@ -236,17 +266,21 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
       }));
       const requestedIndex = Number.isFinite(episodeIndex) ? Math.floor(episodeIndex) : 0;
       const safeEpisodeIndex = Math.max(0, Math.min(requestedIndex, episodes.length - 1));
+      const safeInitialPosition = Number.isFinite(position) ? Math.max(0, position as number) : 0;
 
       set({
         isLoading: false,
         currentEpisodeIndex: safeEpisodeIndex,
-        initialPosition: position || initialPositionFromRecord,
+        initialPosition: safeInitialPosition,
         playbackRate: savedPlaybackRate,
         episodes: mappedEpisodes,
         rawEpisodes: episodes,
         vodPath: path,
-        introEndTime: playRecord?.introEndTime || playerSettings?.introEndTime,
-        outroStartTime: playRecord?.outroStartTime || playerSettings?.outroStartTime,
+        introEndTime,
+        outroStartTime,
+        autoSkipIntro,
+        autoSkipOutro,
+        loadFailed: false,
       });
     } catch (error) {
       logger.debug("Failed to load play record", error);
@@ -263,6 +297,11 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
         initialPosition: 0,
         progressPosition: 0,
         seekPosition: 0,
+        loadFailed: false,
+        _fallbackAttempts: 0,
+        _failedPlayUrls: new Set(),
+        _handlingVideoError: false,
+        _introSkippedKey: null,
       });
       try {
         await videoRef?.current?.replayAsync();
@@ -278,7 +317,7 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
     if (!rawEpisodes.length || mode === vodPath) return;
     const source = useDetailStore.getState().detail?.source ?? "";
     // 保留当前进度：status.positionMillis 是毫秒（progressPosition 是比例，不能直接用）
-    const resumeMs = status?.isLoaded ? status.positionMillis || 0 : 0;
+    const resumeMs = status?.isLoaded ? status.positionMillis || 0 : get().initialPosition || 0;
     setVodPathSync(source, mode);
     set({
       vodPath: mode,
@@ -290,6 +329,10 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
       isLoading: true,
       loadFailed: false,
       reloadNonce: reloadNonce + 1,
+      _fallbackAttempts: 0,
+      _failedPlayUrls: new Set(),
+      _handlingVideoError: false,
+      _introSkippedKey: null,
     });
     Toast.show({
       type: "success",
@@ -344,7 +387,7 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
 
     if (existingIntroEndTime) {
       // Clear the time
-      set({ introEndTime: undefined });
+      set({ introEndTime: undefined, _introSkippedKey: null });
       get()._savePlayRecord({ introEndTime: undefined }, { immediate: true });
       Toast.show({
         type: "info",
@@ -353,7 +396,7 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
     } else {
       // Set the time
       const newIntroEndTime = status.positionMillis;
-      set({ introEndTime: newIntroEndTime });
+      set({ introEndTime: newIntroEndTime, _introSkippedKey: null });
       get()._savePlayRecord({ introEndTime: newIntroEndTime }, { immediate: true });
       Toast.show({
         type: "success",
@@ -390,6 +433,90 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
     }
   },
 
+  setIntroEndTimeAt: (positionMs) => {
+    const detail = useDetailStore.getState().detail;
+    if (!detail) return false;
+
+    if (positionMs === null) {
+      set({ introEndTime: undefined, _introSkippedKey: null });
+      void PlayerSettingsManager.save(detail.source, detail.id.toString(), { introEndTime: undefined });
+      Toast.show({ type: "info", text1: "已清除片头时间" });
+      return true;
+    }
+
+    const { status } = get();
+    if (!status?.isLoaded || !Number.isFinite(positionMs)) return false;
+
+    const duration = status.durationMillis || 0;
+    const nextIntroEndTime = Math.max(0, Math.floor(positionMs));
+    if (nextIntroEndTime <= 0 || (duration > 0 && nextIntroEndTime >= duration)) {
+      Toast.show({ type: "error", text1: "当前位置不能设为片头结束" });
+      return false;
+    }
+
+    set({ introEndTime: nextIntroEndTime, _introSkippedKey: null });
+    void PlayerSettingsManager.save(detail.source, detail.id.toString(), { introEndTime: nextIntroEndTime });
+    Toast.show({ type: "success", text1: "已设置片头结束" });
+    return true;
+  },
+
+  setOutroStartTimeAt: (positionMs) => {
+    const detail = useDetailStore.getState().detail;
+    if (!detail) return false;
+
+    if (positionMs === null) {
+      set({ outroStartTime: undefined });
+      void PlayerSettingsManager.save(detail.source, detail.id.toString(), { outroStartTime: undefined });
+      Toast.show({ type: "info", text1: "已清除片尾时间" });
+      return true;
+    }
+
+    const { status, introEndTime } = get();
+    const duration = status?.isLoaded ? status.durationMillis || 0 : 0;
+    if (!status?.isLoaded || !duration || !Number.isFinite(positionMs)) return false;
+
+    const nextOutroPosition = Math.max(0, Math.floor(positionMs));
+    if (nextOutroPosition <= 0 || nextOutroPosition >= duration) {
+      Toast.show({ type: "error", text1: "当前位置不能设为片尾开始" });
+      return false;
+    }
+    if (introEndTime && nextOutroPosition <= introEndTime) {
+      Toast.show({ type: "error", text1: "片尾开始需晚于片头结束" });
+      return false;
+    }
+
+    const nextOutroStartTime = Math.max(0, duration - nextOutroPosition);
+    set({ outroStartTime: nextOutroStartTime });
+    void PlayerSettingsManager.save(detail.source, detail.id.toString(), { outroStartTime: nextOutroStartTime });
+    Toast.show({ type: "success", text1: "已设置片尾开始" });
+    return true;
+  },
+
+  setAutoSkipIntro: (enabled) => {
+    set({ autoSkipIntro: enabled, ...(enabled ? { _introSkippedKey: null } : {}) });
+    const detail = useDetailStore.getState().detail;
+    if (detail) {
+      void PlayerSettingsManager.save(detail.source, detail.id.toString(), { autoSkipIntro: enabled });
+    }
+  },
+
+  setAutoSkipOutro: (enabled) => {
+    set({ autoSkipOutro: enabled });
+    const detail = useDetailStore.getState().detail;
+    if (detail) {
+      void PlayerSettingsManager.save(detail.source, detail.id.toString(), { autoSkipOutro: enabled });
+    }
+  },
+
+  skipIntro: () => {
+    const { introEndTime, videoRef, currentEpisodeIndex } = get();
+    if (!introEndTime) return;
+    set({ _introSkippedKey: `${currentEpisodeIndex}:${introEndTime}` });
+    void videoRef?.current?.setPositionAsync(introEndTime).catch((error) => {
+      logger.debug("Failed to skip intro:", error);
+    });
+  },
+
   _savePlayRecord: (updates = {}, options = {}) => {
     const { immediate = false } = options;
     if (!immediate) {
@@ -403,11 +530,21 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
     }
 
     const { detail } = useDetailStore.getState();
-    const { currentEpisodeIndex, episodes, status, introEndTime, outroStartTime } = get();
+    const {
+      currentEpisodeIndex,
+      episodes,
+      status,
+      introEndTime,
+      outroStartTime,
+      autoSkipIntro,
+      autoSkipOutro,
+    } = get();
     if (detail && status?.isLoaded) {
       const existingRecord = {
         introEndTime,
         outroStartTime,
+        autoSkipIntro,
+        autoSkipOutro,
       };
       PlayRecordManager.save(detail.source, detail.id.toString(), {
         title: detail.title,
@@ -433,10 +570,38 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
       return;
     }
 
-    const { currentEpisodeIndex, episodes, outroStartTime, playEpisode } = get();
+    const {
+      currentEpisodeIndex,
+      episodes,
+      introEndTime,
+      outroStartTime,
+      autoSkipIntro,
+      autoSkipOutro,
+      playEpisode,
+      videoRef,
+      _introSkippedKey,
+    } = get();
     const detail = useDetailStore.getState().detail;
+    const progressPosition = newStatus.durationMillis ? newStatus.positionMillis / newStatus.durationMillis : 0;
+    const safeIntroEndTime = introEndTime && introEndTime > 0 ? introEndTime : undefined;
 
     if (
+      autoSkipIntro &&
+      safeIntroEndTime &&
+      newStatus.positionMillis + INTRO_SKIP_TOLERANCE_MS < safeIntroEndTime
+    ) {
+      const skipKey = `${currentEpisodeIndex}:${safeIntroEndTime}`;
+      if (_introSkippedKey !== skipKey && videoRef?.current) {
+        set({ status: newStatus, progressPosition, _introSkippedKey: skipKey });
+        void videoRef.current.setPositionAsync(safeIntroEndTime).catch((error) => {
+          logger.debug("Failed to auto-skip intro:", error);
+        });
+        return;
+      }
+    }
+
+    if (
+      autoSkipOutro &&
       outroStartTime &&
       newStatus.durationMillis &&
       newStatus.positionMillis >= newStatus.durationMillis - outroStartTime
@@ -451,7 +616,8 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
       get()._savePlayRecord();
 
       const isNearEnd = newStatus.positionMillis / newStatus.durationMillis > 0.95;
-      if (isNearEnd && currentEpisodeIndex < episodes.length - 1 && !outroStartTime) {
+      const willAutoAdvanceOutro = Boolean(autoSkipOutro && outroStartTime);
+      if (isNearEnd && currentEpisodeIndex < episodes.length - 1 && !willAutoAdvanceOutro) {
         set({ showNextEpisodeOverlay: true });
       } else {
         set({ showNextEpisodeOverlay: false });
@@ -464,7 +630,6 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
       }
     }
 
-    const progressPosition = newStatus.durationMillis ? newStatus.positionMillis / newStatus.durationMillis : 0;
     set({ status: newStatus, progressPosition });
   },
 
@@ -473,6 +638,7 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
   setShowEpisodeModal: (show) => set({ showEpisodeModal: show }),
   setShowSourceModal: (show) => set({ showSourceModal: show }),
   setShowSpeedModal: (show) => set({ showSpeedModal: show }),
+  setShowIntroOutroModal: (show) => set({ showIntroOutroModal: show }),
   setShowNextEpisodeOverlay: (show) => set({ showNextEpisodeOverlay: show }),
 
   setPlaybackRate: async (rate) => {
@@ -505,117 +671,207 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
       showEpisodeModal: false,
       showSourceModal: false,
       showSpeedModal: false,
+      showIntroOutroModal: false,
       showNextEpisodeOverlay: false,
       initialPosition: 0,
       playbackRate: 1.0,
       introEndTime: undefined,
       outroStartTime: undefined,
+      autoSkipIntro: true,
+      autoSkipOutro: true,
+      _fallbackAttempts: 0,
+      _failedPlayUrls: new Set(),
+      _handlingVideoError: false,
+      _introSkippedKey: null,
     });
   },
 
   retry: () => {
     // 清掉失败标记后原地重新载入当前集（回到最优源重新尝试）
+    const { status, initialPosition, reloadNonce } = get();
+    const resumeMs = status?.isLoaded ? status.positionMillis || 0 : initialPosition || 0;
     useDetailStore.getState().clearFailedSources();
-    set({ loadFailed: false, isLoading: true, reloadNonce: get().reloadNonce + 1 });
+    set({
+      loadFailed: false,
+      isLoading: true,
+      initialPosition: resumeMs,
+      reloadNonce: reloadNonce + 1,
+      _fallbackAttempts: 0,
+      _failedPlayUrls: new Set(),
+      _handlingVideoError: false,
+      _introSkippedKey: null,
+    });
   },
 
   handleVideoError: async (errorType: "ssl" | "network" | "other", failedUrl: string) => {
-    logger.error(`[VIDEO_ERROR] Handling ${errorType} error for URL: ${failedUrl}`);
-    // 直连兜底：默认走直连（162 中继实际吞吐只有 1~2Mbps），个别源不挂代理会被防盗链/CORS 拦，
-    // 这种情况自动改走代理重试一次，而不是直接判该源失败。
-    const st = get();
-    const curEp = st.episodes[st.currentEpisodeIndex];
-    if (curEp && st.vodPath === "direct" && !unwrapVodProxyUrl(failedUrl)) {
-      const src = useDetailStore.getState().detail?.source || "";
-      const proxied = src ? toPlayUrl(curEp.url, src, "proxy") : curEp.url;
-      if (proxied && proxied !== curEp.url) {
-        logger.warn("[VIDEO_ERROR] Direct URL failed, retrying via proxy");
-        setVodPathSync(src, "proxy");
-        set({
-          isLoading: false,
-          vodPath: "proxy",
-          episodes: st.episodes.map((e, i) => (i === st.currentEpisodeIndex ? { ...e, url: proxied } : e)),
-        });
-        return;
-      }
-    }
-
-    // 代理链路失败自愈：失败的是代理 URL 时，先用原始地址原地重试一次（避免代理故障导致所有源"不可用"）
-    const originalPlayUrl = unwrapVodProxyUrl(failedUrl);
-    if (originalPlayUrl) {
-      const { episodes: currentEps, currentEpisodeIndex: curIdx } = get();
-      if (currentEps[curIdx]) {
-        logger.warn("[VIDEO_ERROR] Proxied URL failed, retrying original URL");
-        set({
-          isLoading: false,
-          episodes: currentEps.map((e, i) => (i === curIdx ? { ...e, url: originalPlayUrl } : e)),
-        });
-        return;
-      }
-    }
-
-    const detailStoreState = useDetailStore.getState();
-    const { detail } = detailStoreState;
-    const { currentEpisodeIndex } = get();
-
-    if (!detail) {
-      logger.error(`[VIDEO_ERROR] Cannot fallback - no detail available`);
-      set({ isLoading: false });
-      return;
-    }
-
-    // 标记当前source为失败
-    const currentSource = detail.source;
-    const errorReason = `${errorType} error: ${failedUrl.substring(0, 100)}...`;
-    useDetailStore.getState().markSourceAsFailed(currentSource, errorReason);
-
-    // 获取下一个可用的source
-    const fallbackSource = useDetailStore.getState().getNextAvailableSource(currentSource, currentEpisodeIndex);
-
-    if (!fallbackSource) {
-      logger.error(`[VIDEO_ERROR] No fallback sources available for episode ${currentEpisodeIndex + 1}`);
-      Toast.show({
-        type: "error",
-        text1: "播放失败",
-        text2: "所有播放源都不可用，请稍后重试",
-      });
-      set({ isLoading: false, loadFailed: true });
-      return;
-    }
-
-    logger.info(`[VIDEO_ERROR] Switching to fallback source: ${fallbackSource.source} (${fallbackSource.source_name})`);
+    const initial = get();
+    if (initial._handlingVideoError) return;
+    set({ _handlingVideoError: true });
 
     try {
-      // 更新DetailStore的当前detail为fallback source
-      await useDetailStore.getState().setDetail(fallbackSource);
+      logger.error(`[VIDEO_ERROR] Handling ${errorType} error for URL: ${failedUrl}`);
 
-      // 重新加载当前集数的episodes
-      const newEpisodes = fallbackSource.episodes || [];
-      if (newEpisodes.length > currentEpisodeIndex) {
-        const mappedEpisodes = newEpisodes.map((ep, index) => ({
-          url: toPlayUrl(ep, fallbackSource.source, getVodPathSync(fallbackSource.source)),
-          title: `第 ${index + 1} 集`,
-        }));
+      const st = get();
+      const curIdx = st.currentEpisodeIndex;
+      const requestIdx = curIdx >= 0 ? curIdx : 0;
+      const curEp = st.episodes[curIdx];
 
-        set({
-          episodes: mappedEpisodes,
-          isLoading: false, // 让Video组件重新渲染
-        });
-
-        logger.info(`[VIDEO_ERROR] New episode URL: ${newEpisodes[currentEpisodeIndex].substring(0, 100)}...`);
-
-        Toast.show({
-          type: "success",
-          text1: "已切换播放源",
-          text2: `正在使用 ${fallbackSource.source_name}`,
-        });
-      } else {
-        logger.error(`[VIDEO_ERROR] Fallback source doesn't have episode ${currentEpisodeIndex + 1}`);
-        set({ isLoading: false, loadFailed: true });
+      if (curEp?.url && failedUrl && curEp.url !== failedUrl) {
+        logger.debug(`[VIDEO_ERROR] Ignoring stale error for inactive URL: ${failedUrl}`);
+        return;
       }
+
+      const statusMatchesEpisode = !st.status?.isLoaded || !st.status.uri || st.status.uri === curEp?.url;
+      const resumeMs =
+        st.status?.isLoaded && statusMatchesEpisode ? st.status.positionMillis || 0 : st.initialPosition || 0;
+      const failedUrls = new Set(st._failedPlayUrls);
+      failedUrls.add(failedUrl);
+
+      // 直连失败先改走代理重试一次，并把当前进度带过去。
+      if (curEp && st.vodPath === "direct" && !unwrapVodProxyUrl(failedUrl)) {
+        const src = useDetailStore.getState().detail?.source || "";
+        const proxied = src ? toPlayUrl(curEp.url, src, "proxy") : curEp.url;
+        if (proxied && proxied !== curEp.url && !failedUrls.has(proxied)) {
+          logger.warn("[VIDEO_ERROR] Direct URL failed, retrying via proxy");
+          setVodPathSync(src, "proxy");
+          set({
+            isLoading: true,
+            vodPath: "proxy",
+            episodes: st.episodes.map((e, i) => (i === curIdx ? { ...e, url: proxied } : e)),
+            initialPosition: resumeMs,
+            loadFailed: false,
+            reloadNonce: st.reloadNonce + 1,
+            _failedPlayUrls: failedUrls,
+            _introSkippedKey: null,
+          });
+          Toast.show({
+            type: "info",
+            text1: "直连线路无响应",
+            text2: "正在改用代理线路重试",
+          });
+          return;
+        }
+      }
+
+      // 代理失败时改回原始地址原地重试一次；同一地址不会再次重试，避免循环。
+      const originalPlayUrl = unwrapVodProxyUrl(failedUrl);
+      if (originalPlayUrl && curEp && !failedUrls.has(originalPlayUrl)) {
+        logger.warn("[VIDEO_ERROR] Proxied URL failed, retrying original URL");
+        set({
+          isLoading: true,
+          vodPath: "direct",
+          episodes: st.episodes.map((e, i) => (i === curIdx ? { ...e, url: originalPlayUrl } : e)),
+          initialPosition: resumeMs,
+          loadFailed: false,
+          reloadNonce: st.reloadNonce + 1,
+          _failedPlayUrls: failedUrls,
+          _introSkippedKey: null,
+        });
+        Toast.show({
+          type: "info",
+          text1: "代理线路无响应",
+          text2: "正在改用直连线路重试",
+        });
+        return;
+      }
+
+      const { detail } = useDetailStore.getState();
+      if (!detail) {
+        logger.error(`[VIDEO_ERROR] Cannot fallback - no detail available`);
+        set({ isLoading: false, loadFailed: true, initialPosition: resumeMs });
+        return;
+      }
+
+      // 标记当前 source 为失败；同源不会被重复选中。
+      const currentSource = detail.source;
+      const errorReason = `${errorType} error: ${failedUrl.substring(0, 100)}...`;
+      useDetailStore.getState().markSourceAsFailed(currentSource, errorReason);
+
+      if (st._fallbackAttempts >= MAX_FALLBACK_ATTEMPTS) {
+        logger.error(`[VIDEO_ERROR] Reached max fallback attempts (${MAX_FALLBACK_ATTEMPTS})`);
+        Toast.show({
+          type: "error",
+          text1: "播放失败",
+          text2: "已尝试多个播放源，请稍后重试",
+        });
+        set({ isLoading: false, loadFailed: true, initialPosition: resumeMs });
+        return;
+      }
+
+      const fallbackSource = useDetailStore
+        .getState()
+        .getNextAvailableSource(currentSource, requestIdx);
+
+      if (!fallbackSource) {
+        logger.error(`[VIDEO_ERROR] No fallback sources available for episode ${requestIdx + 1}`);
+        Toast.show({
+          type: "error",
+          text1: "播放失败",
+          text2: "所有播放源都不可用，请稍后重试",
+        });
+        set({ isLoading: false, loadFailed: true, initialPosition: resumeMs });
+        return;
+      }
+
+      const newEpisodes = fallbackSource.episodes || [];
+      if (newEpisodes.length === 0) {
+        logger.error(`[VIDEO_ERROR] Fallback source "${fallbackSource.source}" has no episodes`);
+        useDetailStore.getState().markSourceAsFailed(fallbackSource.source, "no episodes");
+        set({ isLoading: false, loadFailed: true, initialPosition: resumeMs });
+        return;
+      }
+
+      logger.info(
+        `[VIDEO_ERROR] Switching to fallback source: ${fallbackSource.source} (${fallbackSource.source_name})`,
+      );
+
+      // setDetail updates detail synchronously before its favorite refresh; don't block fallback on network.
+      void useDetailStore
+        .getState()
+        .setDetail(fallbackSource)
+        .catch((error) => {
+          logger.warn("[VIDEO_ERROR] Failed to refresh favorite state after fallback:", error);
+        });
+
+      const safeEpisodeIndex = Math.max(0, Math.min(requestIdx, newEpisodes.length - 1));
+      const path = getVodPathSync(fallbackSource.source);
+      const mappedEpisodes = newEpisodes.map((ep, index) => ({
+        url: toPlayUrl(ep, fallbackSource.source, path),
+        title: `第 ${index + 1} 集`,
+      }));
+
+      set({
+        episodes: mappedEpisodes,
+        rawEpisodes: newEpisodes,
+        vodPath: path,
+        currentEpisodeIndex: safeEpisodeIndex,
+        initialPosition: resumeMs,
+        isLoading: true,
+        loadFailed: false,
+        reloadNonce: get().reloadNonce + 1,
+        _fallbackAttempts: st._fallbackAttempts + 1,
+        _failedPlayUrls: new Set(),
+        _introSkippedKey: null,
+        showNextEpisodeOverlay: false,
+      });
+
+      logger.info(
+        `[VIDEO_ERROR] New episode URL: ${newEpisodes[safeEpisodeIndex].substring(0, 100)}...`,
+      );
+
+      Toast.show({
+        type: "success",
+        text1: "已自动切换播放源",
+        text2:
+          safeEpisodeIndex !== requestIdx
+            ? `正在使用 ${fallbackSource.source_name} · 第 ${safeEpisodeIndex + 1} 集`
+            : `正在使用 ${fallbackSource.source_name}`,
+      });
     } catch (error) {
-      logger.error(`[VIDEO_ERROR] Failed to switch to fallback source:`, error);
+      logger.error(`[VIDEO_ERROR] Failed to switch fallback source:`, error);
       set({ isLoading: false, loadFailed: true });
+    } finally {
+      set({ _handlingVideoError: false });
     }
   },
 }));

@@ -4,6 +4,7 @@ import { useTVEventHandler } from "react-native";
 import { ThemedText } from "@/components/ThemedText";
 import { SettingsSection } from "./SettingsSection";
 import { useSettingsStore } from "@/stores/settingsStore";
+import { validateVodProxyUrl } from "@/utils/urlValidation";
 
 interface VodProxySectionProps {
   onChanged: () => void;
@@ -23,6 +24,9 @@ export const VodProxySection = forwardRef<VodProxySectionRef, VodProxySectionPro
     const [focusedField, setFocusedField] = useState<"url" | "token" | null>(null);
     const urlRef = useRef<TextInput>(null);
     const tokenRef = useRef<TextInput>(null);
+    const validation = validateVodProxyUrl(vodProxyUrl);
+    const trimmedProxyUrl = vodProxyUrl.trim();
+    const hasProxyUrl = trimmedProxyUrl.length > 0;
 
     useImperativeHandle(ref, () => ({
       applyRemoteText: (text: string) => {
@@ -72,7 +76,11 @@ export const VodProxySection = forwardRef<VodProxySectionRef, VodProxySectionPro
           </ThemedText>
           <TextInput
             ref={urlRef}
-            style={[styles.input, focusedField === "url" && styles.inputFocused]}
+            style={[
+              styles.input,
+              focusedField === "url" && styles.inputFocused,
+              hasProxyUrl && !validation.valid && styles.inputInvalid,
+            ]}
             value={vodProxyUrl}
             onChangeText={(v) => {
               setVodProxyUrl(v);
@@ -85,6 +93,17 @@ export const VodProxySection = forwardRef<VodProxySectionRef, VodProxySectionPro
             onFocus={() => setFocusedField("url")}
             onBlur={() => setFocusedField((f) => (f === "url" ? null : f))}
           />
+          {hasProxyUrl && (
+            <ThemedText
+              style={validation.valid ? styles.validationSuccess : styles.validationError}
+            >
+              {validation.valid
+                ? validation.normalized !== trimmedProxyUrl
+                  ? "代理地址格式有效（保存时去除多余空白与末尾斜杠）"
+                  : "代理地址格式有效"
+                : validation.error}
+            </ThemedText>
+          )}
           <TextInput
             ref={tokenRef}
             style={[styles.input, styles.input2, focusedField === "token" && styles.inputFocused]}
@@ -137,5 +156,18 @@ const styles = StyleSheet.create({
   },
   inputFocused: {
     borderColor: "#3b82f6",
+  },
+  inputInvalid: {
+    borderColor: "#ff6b6b",
+  },
+  validationError: {
+    fontSize: 12,
+    color: "#ff6b6b",
+    marginTop: 6,
+  },
+  validationSuccess: {
+    fontSize: 12,
+    color: "#00bb5e",
+    marginTop: 6,
   },
 });

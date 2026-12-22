@@ -14,13 +14,16 @@ import { LiveStreamSection } from "@/components/settings/LiveStreamSection";
 import { RemoteInputSection } from "@/components/settings/RemoteInputSection";
 import { UpdateSection } from "@/components/settings/UpdateSection";
 import { SourceManageSection } from "@/components/settings/SourceManageSection";
+import { PlaybackSection } from "@/components/settings/PlaybackSection";
 import { useBackToHome } from "@/hooks/useBackToHome";
 import Toast from "react-native-toast-message";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import { getCommonResponsiveStyles } from "@/utils/ResponsiveStyles";
 import ResponsiveNavigation from "@/components/navigation/ResponsiveNavigation";
 import ResponsiveHeader from "@/components/navigation/ResponsiveHeader";
+import TvTopBar from "@/components/navigation/TvTopBar";
 import { DeviceUtils } from "@/utils/DeviceUtils";
+import { validateApiBaseUrl, validateVodProxyUrl } from "@/utils/urlValidation";
 import { KeyboardAwareScrollView } from "react-native-keyboard-aware-scroll-view";
 
 type SectionItem = {
@@ -34,7 +37,15 @@ function isSectionItem(item: false | undefined | SectionItem): item is SectionIt
 }
 
 export default function SettingsScreen() {
-  const { loadSettings, saveSettings, setApiBaseUrl, setM3uUrl } = useSettingsStore();
+  const {
+    apiBaseUrl,
+    vodProxyUrl,
+    loadSettings,
+    saveSettings,
+    setApiBaseUrl,
+    setVodProxyUrl,
+    setM3uUrl,
+  } = useSettingsStore();
   const { lastMessage, targetPage, clearMessage } = useRemoteControlStore();
   const backgroundColor = useThemeColor({}, "background");
   const insets = useSafeAreaInsets();
@@ -53,6 +64,14 @@ export default function SettingsScreen() {
   const apiSectionRef = useRef<any>(null);
   const vodProxySectionRef = useRef<VodProxySectionRef>(null);
   const liveStreamSectionRef = useRef<any>(null);
+
+  const apiValidation = validateApiBaseUrl(apiBaseUrl);
+  const vodProxyValidation = validateVodProxyUrl(vodProxyUrl);
+  const validationError = !apiValidation.valid
+    ? apiValidation.error
+    : !vodProxyValidation.valid
+      ? vodProxyValidation.error
+      : null;
 
   // 返回键：回首页，而不是直接退出应用（设置页是顶层导航栈底）
   useBackToHome();
@@ -86,8 +105,31 @@ export default function SettingsScreen() {
   };
 
   const handleSave = async () => {
+    if (isLoading) return;
+
+    if (!apiValidation.valid) {
+      Toast.show({
+        type: "error",
+        text1: "无法保存",
+        text2: apiValidation.error ?? "API 地址无效",
+      });
+      return;
+    }
+
+    if (!vodProxyValidation.valid) {
+      Toast.show({
+        type: "error",
+        text1: "无法保存",
+        text2: vodProxyValidation.error ?? "代理地址无效",
+      });
+      return;
+    }
+
     setIsLoading(true);
     try {
+      // 保存前写入规范化地址（去除首尾空白和末尾斜杠）
+      setApiBaseUrl(apiValidation.normalized);
+      setVodProxyUrl(vodProxyValidation.normalized);
       await saveSettings();
       setHasChanges(false);
       Toast.show({
@@ -160,11 +202,23 @@ export default function SettingsScreen() {
       key: "livestream",
     },
     {
+      component: (
+        <PlaybackSection
+          onChanged={markAsChanged}
+          onFocus={() => {
+            setCurrentFocusIndex(4);
+            setCurrentSection("playback");
+          }}
+        />
+      ),
+      key: "playback",
+    },
+    {
       // 2026-10-16: 源管理（服务端巡检结论 + 本机隐藏/优先偏好）
       component: (
         <SourceManageSection
           onFocus={() => {
-            setCurrentFocusIndex(4);
+            setCurrentFocusIndex(5);
             setCurrentSection("sources");
           }}
         />
@@ -202,6 +256,8 @@ export default function SettingsScreen() {
 
   // 动态样式
   const dynamicStyles = createResponsiveStyles(deviceType, spacing, insets);
+  const isSaveDisabled = !hasChanges || isLoading;
+  const isSaveBlocked = Boolean(validationError);
 
   const renderSettingsContent = () => (
     <KeyboardAwareScrollView
@@ -213,12 +269,6 @@ export default function SettingsScreen() {
       style={{ flex: 1, backgroundColor }}
     >
       <ThemedView style={[commonStyles.container, dynamicStyles.container]}>
-        {deviceType === "tv" && (
-          <View style={dynamicStyles.header}>
-            <ThemedText style={dynamicStyles.title}>设置</ThemedText>
-          </View>
-        )}
-
         {/* <View style={dynamicStyles.scrollView}>
           <FlatList
             data={sections}
@@ -243,12 +293,20 @@ export default function SettingsScreen() {
         </View>
 
         <View style={dynamicStyles.footer}>
+          {validationError && (
+            <ThemedText style={dynamicStyles.validationError}>
+              无法保存：{validationError}
+            </ThemedText>
+          )}
           <StyledButton
             text={isLoading ? "保存中..." : "保存设置"}
             onPress={handleSave}
             variant="primary"
-            disabled={!hasChanges || isLoading}
-            style={[dynamicStyles.saveButton, (!hasChanges || isLoading) && dynamicStyles.disabledButton]}
+            disabled={isSaveDisabled}
+            style={[
+              dynamicStyles.saveButton,
+              (isSaveDisabled || isSaveBlocked) && dynamicStyles.disabledButton,
+            ]}
           />
         </View>
       </ThemedView>
@@ -257,7 +315,12 @@ export default function SettingsScreen() {
 
   // 根据设备类型决定是否包装在响应式导航中
   if (deviceType === "tv") {
-    return renderSettingsContent();
+    return (
+      <ThemedView style={[dynamicStyles.tvContainer, { backgroundColor }]}>
+        <TvTopBar />
+        {renderSettingsContent()}
+      </ThemedView>
+    );
   }
 
   return (
@@ -278,19 +341,10 @@ const createResponsiveStyles = (deviceType: string, spacing: number, insets: any
     container: {
       flex: 1,
       padding: spacing,
-      paddingTop: isTV ? spacing * 2 : isMobile ? insets.top + spacing : insets.top + spacing * 1.5,
+      paddingTop: isTV ? spacing : isMobile ? insets.top + spacing : insets.top + spacing * 1.5,
     },
-    header: {
-      flexDirection: "row",
-      justifyContent: "space-between",
-      alignItems: "center",
-      marginBottom: spacing,
-    },
-    title: {
-      fontSize: isMobile ? 24 : isTablet ? 28 : 32,
-      fontWeight: "bold",
-      paddingTop: spacing,
-      color: "white",
+    tvContainer: {
+      flex: 1,
     },
     scrollView: {
       flex: 1,
@@ -301,6 +355,13 @@ const createResponsiveStyles = (deviceType: string, spacing: number, insets: any
     footer: {
       paddingTop: spacing,
       alignItems: isMobile ? "center" : "flex-end",
+    },
+    validationError: {
+      fontSize: isMobile ? 13 : 14,
+      color: "#ff6b6b",
+      marginBottom: spacing / 2,
+      textAlign: isMobile ? "center" : "right",
+      alignSelf: isMobile ? "stretch" : "flex-end",
     },
     saveButton: {
       minHeight: isMobile ? minTouchTarget : isTablet ? 50 : 50,

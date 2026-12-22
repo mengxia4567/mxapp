@@ -98,7 +98,11 @@ export const probeStream = async (
         probe.speedKb = await measureSpeed(segUrl, signal);
       }
     }
-  } catch {
+  } catch (error) {
+    // 用户切换搜索/离开页面导致的主动取消不是源故障，不能把空结果写进 5 分钟缓存。
+    if ((error as { name?: string })?.name === "AbortError" || signal?.aborted) {
+      return probe;
+    }
     /* 探测失败按空值处理 */
   }
   probeCache[cacheKey] = { probe, timestamp: Date.now() };

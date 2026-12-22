@@ -39,6 +39,7 @@ import Animated, {
 import * as SplashScreen from "expo-splash-screen";
 import { resolveWall } from "@/services/wallPhotos";
 import PandaSplash from "@/components/PandaSplash";
+import TvBrandFallback from "@/components/TvBrandFallback";
 import TvPhotoWallScene from "@/components/TvPhotoWallScene";
 import {
   assignPhotoIndices,
@@ -421,8 +422,20 @@ export default function PhotoWallSplash({ onDone }: { onDone: () => void }) {
     };
   }, []);
 
-  if (boot.kind === "loading") return <BootFrame onSkip={skipAll} />;
+  if (boot.kind === "loading") {
+    if (deviceType === "tv") return <TvBrandFallback onSkip={skipAll} />;
+    return <BootFrame onSkip={skipAll} />;
+  }
   if (boot.kind === "panda") {
+    if (deviceType === "tv") {
+      return (
+        <TvBrandFallback
+          onSkip={skipAll}
+          onContinue={skipAll}
+          statusText="照片暂不可用，即将进入首页…"
+        />
+      );
+    }
     return (
       <PandaSplash
         onDone={onDone}

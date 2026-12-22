@@ -20,7 +20,7 @@ import { DeviceUtils } from "@/utils/DeviceUtils";
 /**
  * 源管理（本机偏好）
  *
- * 服务端每 6 小时巡检一次：43 视角体检 + 只启用最快的 10 个源。
+ * 服务端每 6 小时巡检一次：43 视角体检，健康源全部启用（KEEP_FAST=99），只停用失效源。
  * 这里展示巡检结论，并允许本机「隐藏不看的源 / 指定优先源」——
  * 注意 `/api/search` 不支持按源过滤，所以隐藏是展示层选择，服务端仍会搜它们。
  */
@@ -79,7 +79,7 @@ export default function SourcesScreen() {
             <ThemedText style={styles.sub}>
               {doc
                 ? `巡检 ${doc.updated_at.replace("T", " ")} · 启用 ${doc.enabled} / ${doc.count}`
-                : "服务端每 6 小时巡检，只启用最快的 10 个源"}
+                : "服务端每 6 小时巡检，健康源全部启用，只停用失效源"}
             </ThemedText>
           </View>
           <StyledButton onPress={load} style={styles.refresh}>
@@ -137,8 +137,8 @@ export default function SourcesScreen() {
         })}
 
         <ThemedText style={styles.hint}>
-          说明：服务端只启用体检最快的 10 个源（搜索是并行聚合，慢源会把整次搜索拖到超时）；其余源保留在配置里，
-          体检合格且排进前 10 会自动启用。「隐藏 / 优先」只影响本机显示与默认选中。
+          说明：服务端只停用体检失效的源，健康源全部启用（KEEP_FAST=99）；返回「启用 N / 总数」可直接看当前口径。
+          「隐藏 / 优先」只影响本机显示与默认选中。
         </ThemedText>
       </ScrollView>
     </ThemedView>

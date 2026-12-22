@@ -15,6 +15,7 @@ import CustomScrollView from "@/components/CustomScrollView";
 import { useResponsiveLayout, getTvGridMetrics } from "@/hooks/useResponsiveLayout";
 import { getCommonResponsiveStyles } from "@/utils/ResponsiveStyles";
 import ResponsiveNavigation from "@/components/navigation/ResponsiveNavigation";
+import TvTopBar from "@/components/navigation/TvTopBar";
 import { useApiConfig, getApiConfigErrorMessage } from "@/hooks/useApiConfig";
 import { Colors } from "@/constants/Colors";
 
@@ -54,6 +55,10 @@ export default function HomeScreen() {
   } = useHomeStore();
   const { isLoggedIn, logout } = useAuthStore();
   const apiConfigStatus = useApiConfig();
+
+  useEffect(() => {
+    setSelectedTag(selectedCategory?.tag ?? null);
+  }, [selectedCategory?.title, selectedCategory?.tag]);
 
   useFocusEffect(
     useCallback(() => {
@@ -207,10 +212,9 @@ export default function HomeScreen() {
   // 检查是否需要显示API配置提示
   const shouldShowApiConfig = apiConfigStatus.needsConfiguration && selectedCategory && !selectedCategory.tags;
 
-  // TV端和平板端的顶部导航
+  // 平板保留原有页头；TV 使用统一 TvTopBar，移动端使用底部 Tab
   const renderHeader = () => {
-    if (deviceType === "mobile") {
-      // 移动端不显示顶部导航，使用底部Tab导航
+    if (deviceType !== "tablet") {
       return null;
     }
 
@@ -218,7 +222,7 @@ export default function HomeScreen() {
       <View style={dynamicStyles.headerContainer}>
         <View style={{ flexDirection: "row", alignItems: "center" }}>
           <ThemedText style={dynamicStyles.headerTitle}>首页</ThemedText>
-          <Pressable android_ripple={Platform.isTV || deviceType !== 'tv'? { color: 'transparent' } : { color: Colors.dark.link }} style={{ marginLeft: 20 }} onPress={() => navigateTopLevel(router, "/live", pathname)}>
+          <Pressable android_ripple={{ color: "transparent" }} style={{ marginLeft: 20 }} onPress={() => navigateTopLevel(router, "/live", pathname)}>
             {({ focused }) => (
               <ThemedText style={[dynamicStyles.headerTitle, { color: focused ? "white" : "grey" }]}>直播</ThemedText>
             )}
@@ -252,7 +256,7 @@ export default function HomeScreen() {
   const dynamicStyles = StyleSheet.create({
     container: {
       flex: 1,
-      paddingTop: deviceType === "mobile" ? insets.top : deviceType === "tablet" ? insets.top + 20 : 40,
+      paddingTop: deviceType === "mobile" ? insets.top : deviceType === "tablet" ? insets.top + 20 : spacing,
     },
     headerContainer: {
       flexDirection: "row",
@@ -446,8 +450,20 @@ export default function HomeScreen() {
 
   // 根据设备类型决定是否包装在响应式导航中
   if (deviceType === "tv") {
-    return content;
+    return (
+      <View style={styles.tvScreen}>
+        <TvTopBar />
+        {content}
+      </View>
+    );
   }
 
   return <ResponsiveNavigation>{content}</ResponsiveNavigation>;
 }
+
+const styles = StyleSheet.create({
+  tvScreen: {
+    flex: 1,
+    backgroundColor: Colors.dark.background,
+  },
+});
