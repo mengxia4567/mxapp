@@ -17,12 +17,56 @@ export interface ResponsiveConfig {
 /** 短边 ≥ 600dp 视为平板（Android 的 sw600dp 惯例）；电视只认系统 TV 标志 */
 const TABLET_MIN_SHORT_SIDE = 600;
 
+/** TV 首页网格基准：1920 宽时 6 列、左右 5% 安全边距、列间距 28、卡片约 264×397（2:3） */
+export const TV_GRID_COLUMNS = 6;
+export const TV_SAFE_MARGIN_RATIO = 0.05;
+export const TV_COLUMN_GAP_REFERENCE_WIDTH = 1920;
+export const TV_COLUMN_GAP_AT_REFERENCE = 28;
+export const TV_CARD_ASPECT_RATIO = 2 / 3; // width / height
+
+export interface TvGridMetrics {
+  columns: number;
+  safeMargin: number;
+  columnGap: number;
+  cardWidth: number;
+  cardHeight: number;
+}
+
+/**
+ * TV 网格尺寸随屏幕宽度等比缩放：
+ * - safeMargin = width * 5%
+ * - columnGap = width * (28 / 1920)
+ * - cardWidth = (width - 2 * safeMargin - (columns - 1) * columnGap) / columns
+ * - cardHeight = cardWidth * 1.5（2:3）
+ * 1920 宽：96 / 28 / 264.67×397；960dp 宽：48 / 14 / 132.33×198.5。
+ */
+export const getTvGridMetrics = (width: number): TvGridMetrics => {
+  const safeWidth = Math.max(0, width);
+  const safeMargin = safeWidth * TV_SAFE_MARGIN_RATIO;
+  const columnGap =
+    safeWidth * (TV_COLUMN_GAP_AT_REFERENCE / TV_COLUMN_GAP_REFERENCE_WIDTH);
+  const contentWidth = Math.max(
+    0,
+    safeWidth - safeMargin * 2 - columnGap * (TV_GRID_COLUMNS - 1)
+  );
+  const cardWidth = contentWidth / TV_GRID_COLUMNS;
+  const cardHeight = cardWidth / TV_CARD_ASPECT_RATIO;
+
+  return {
+    columns: TV_GRID_COLUMNS,
+    safeMargin,
+    columnGap,
+    cardWidth,
+    cardHeight,
+  };
+};
+
 export const resolveDeviceType = (width: number, height: number): DeviceType => {
   if (Platform.isTV) return "tv";
   return Math.min(width, height) >= TABLET_MIN_SHORT_SIDE ? "tablet" : "mobile";
 };
 
-const getLayoutConfig = (
+export const getLayoutConfig = (
   deviceType: DeviceType,
   width: number,
   height: number,
@@ -49,11 +93,13 @@ const getLayoutConfig = (
       break;
 
     case "tv":
-    default:
-      columns = 5;
-      cardWidth = 160; // Fixed width for TV
-      cardHeight = 240; // Fixed height for TV
+    default: {
+      const tvGrid = getTvGridMetrics(width);
+      columns = tvGrid.columns;
+      cardWidth = tvGrid.cardWidth;
+      cardHeight = tvGrid.cardHeight;
       break;
+    }
   }
 
   return {

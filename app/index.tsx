@@ -12,7 +12,7 @@ import { StyledButton } from "@/components/StyledButton";
 import useHomeStore, { RowItem, Category } from "@/stores/homeStore";
 import useAuthStore from "@/stores/authStore";
 import CustomScrollView from "@/components/CustomScrollView";
-import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
+import { useResponsiveLayout, getTvGridMetrics } from "@/hooks/useResponsiveLayout";
 import { getCommonResponsiveStyles } from "@/utils/ResponsiveStyles";
 import ResponsiveNavigation from "@/components/navigation/ResponsiveNavigation";
 import { useApiConfig, getApiConfigErrorMessage } from "@/hooks/useApiConfig";
@@ -32,6 +32,12 @@ export default function HomeScreen() {
   const responsiveConfig = useResponsiveLayout();
   const commonStyles = getCommonResponsiveStyles(responsiveConfig);
   const { deviceType, spacing } = responsiveConfig;
+  const isTV = deviceType === "tv";
+  const tvGrid = isTV ? getTvGridMetrics(responsiveConfig.screenWidth) : null;
+  // 根容器已有 spacing 的左右内边距，这里补齐到 TV 的 5% 安全边距。
+  const tvSafeMarginInset = tvGrid
+    ? Math.max(0, tvGrid.safeMargin - spacing)
+    : spacing;
 
   const {
     categories,
@@ -156,10 +162,16 @@ export default function HomeScreen() {
     }
   };
 
-  const renderCategory = ({ item }: { item: Category }) => {
+  const handleRetry = useCallback(() => {
+    clearError();
+    void fetchInitialData();
+  }, [clearError, fetchInitialData]);
+
+  const renderCategory = ({ item, index }: { item: Category; index: number }) => {
     const isSelected = selectedCategory?.title === item.title;
     return (
       <StyledButton
+        hasTVPreferredFocus={isTV && !error && index === 0 && !selectedCategory?.tags?.length}
         text={item.title}
         onPress={() => handleCategorySelect(item)}
         isSelected={isSelected}
@@ -246,13 +258,14 @@ export default function HomeScreen() {
       flexDirection: "row",
       justifyContent: "space-between",
       alignItems: "center",
-      paddingHorizontal: spacing * 1.5,
+      paddingHorizontal: isTV ? tvSafeMarginInset : spacing * 1.5,
       marginBottom: spacing,
     },
     headerTitle: {
       fontSize: deviceType === "mobile" ? 24 : deviceType === "tablet" ? 28 : 32,
+      lineHeight: isTV ? 38 : undefined,
       fontWeight: "bold",
-      paddingTop: 16,
+      paddingTop: isTV ? 0 : 16,
     },
     rightHeaderButtons: {
       flexDirection: "row",
@@ -265,14 +278,18 @@ export default function HomeScreen() {
     categoryContainer: {
       paddingBottom: spacing / 2,
     },
+    categoryList: {
+      overflow: "visible",
+    },
     categoryListContent: {
-      paddingHorizontal: spacing,
+      paddingHorizontal: isTV ? tvSafeMarginInset : spacing,
+      ...(isTV ? { gap: spacing / 2 } : {}),
     },
     categoryButton: {
-      paddingHorizontal: deviceType === "tv" ? spacing / 4 : spacing / 2,
+      paddingHorizontal: isTV ? spacing * 0.75 : spacing / 2,
       paddingVertical: spacing / 2,
       borderRadius: deviceType === "mobile" ? 6 : 8,
-      marginHorizontal: deviceType === "tv" ? spacing / 4 : spacing / 2, // TV端使用更小的间距
+      marginHorizontal: isTV ? 0 : spacing / 2,
     },
     categoryText: {
       fontSize: deviceType === "mobile" ? 14 : 16,
@@ -280,6 +297,40 @@ export default function HomeScreen() {
     },
     contentContainer: {
       flex: 1,
+    },
+    errorContainer: {
+      flex: 1,
+      justifyContent: "center",
+      alignItems: "center",
+      paddingHorizontal: isTV ? tvSafeMarginInset : spacing,
+    },
+    errorText: {
+      padding: spacing,
+      textAlign: "center",
+    },
+    retryButton: {
+      minWidth: 120,
+      marginTop: spacing / 2,
+      paddingHorizontal: spacing * 2,
+      paddingVertical: spacing * 0.75,
+      borderRadius: 8,
+      borderWidth: 2,
+      borderColor: "transparent",
+      backgroundColor: Colors.dark.primary,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    retryButtonFocused: {
+      borderColor: "#FFFFFF",
+      transform: [{ scale: 1.05 }],
+    },
+    retryButtonPressed: {
+      opacity: 0.85,
+    },
+    retryButtonText: {
+      color: "#FFFFFF",
+      fontSize: isTV ? 20 : 16,
+      fontWeight: "600",
     },
   });
 
@@ -299,6 +350,8 @@ export default function HomeScreen() {
           keyExtractor={(item) => item.title}
           horizontal
           showsHorizontalScrollIndicator={false}
+          style={dynamicStyles.categoryList}
+          removeClippedSubviews={isTV ? false : undefined}
           contentContainerStyle={dynamicStyles.categoryListContent}
         />
       </View>
@@ -312,7 +365,7 @@ export default function HomeScreen() {
               const isSelected = selectedTag === item;
               return (
                 <StyledButton
-                  hasTVPreferredFocus={index === 0}
+                  hasTVPreferredFocus={isTV && !error && index === 0}
                   text={item}
                   onPress={() => handleTagSelect(item)}
                   isSelected={isSelected}
@@ -325,6 +378,8 @@ export default function HomeScreen() {
             keyExtractor={(item) => item}
             horizontal
             showsHorizontalScrollIndicator={false}
+            style={dynamicStyles.categoryList}
+            removeClippedSubviews={isTV ? false : undefined}
             contentContainerStyle={dynamicStyles.categoryListContent}
           />
         </View>
@@ -355,10 +410,22 @@ export default function HomeScreen() {
           <ActivityIndicator size="large" />
         </View>
       ) : error ? (
-        <View style={commonStyles.center}>
-          <ThemedText type="subtitle" style={{ padding: spacing }}>
+        <View style={dynamicStyles.errorContainer}>
+          <ThemedText type="subtitle" style={dynamicStyles.errorText}>
             {error}
           </ThemedText>
+          <Pressable
+            onPress={handleRetry}
+            hasTVPreferredFocus={isTV}
+            android_ripple={Platform.isTV ? { color: "transparent" } : { color: Colors.dark.link }}
+            style={({ focused, pressed }) => [
+              dynamicStyles.retryButton,
+              focused && dynamicStyles.retryButtonFocused,
+              pressed && dynamicStyles.retryButtonPressed,
+            ]}
+          >
+            <ThemedText style={dynamicStyles.retryButtonText}>重试</ThemedText>
+          </Pressable>
         </View>
       ) : (
         <Animated.View style={[dynamicStyles.contentContainer, { opacity: fadeAnim }]}>
@@ -367,7 +434,6 @@ export default function HomeScreen() {
             renderItem={renderContentItem}
             loading={loading}
             loadingMore={loadingMore}
-            error={error}
             onEndReached={loadMoreData}
             loadMoreThreshold={LOAD_MORE_THRESHOLD}
             emptyMessage={selectedCategory?.tags ? "请选择一个子分类" : "该分类下暂无内容"}

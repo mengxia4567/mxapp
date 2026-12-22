@@ -3,6 +3,7 @@ import { api, SearchResult, PlayRecord, getStoredAuthToken } from "@/services/ap
 import { PlayRecordManager } from "@/services/storage";
 import useAuthStore from "./authStore";
 import { useSettingsStore } from "./settingsStore";
+import { normalizeTitle } from "@/utils/normalizeTitle";
 
 export type RowItem = (SearchResult | PlayRecord) & {
   id: string;
@@ -55,6 +56,104 @@ const initialCategories: Category[] = [
   { title: "综艺", type: "tv", tag: "综艺" },
   { title: "豆瓣 Top250", type: "movie", tag: "top250" },
 ];
+
+const PLAY_RECORD_YEAR_PATTERN = /(?:19|20)\d{2}/;
+const SOURCE_FAMILY_SUFFIX = /(资源站|资源|影视|短剧|点播|影院|采集|高清|网|站)+$/;
+
+interface ContinueWatchingIdentity {
+  normalizedTitle: string;
+  year: string;
+  sourceFamily: string;
+}
+
+export function normalizePlayRecordYear(year?: string): string {
+  const raw = (year || "").trim();
+  if (!raw) return "";
+  const match = raw.match(PLAY_RECORD_YEAR_PATTERN);
+  return match ? match[0] : "";
+}
+
+/** 源名归一：去装饰符与「资源站/影视/采集」等常见后缀，用于识别同源镜像。 */
+export function normalizePlayRecordSourceFamily(
+  sourceName?: string,
+  sourceKey?: string
+): string {
+  const raw = (sourceName || sourceKey || "").trim().toLowerCase();
+  const compact = raw.replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, "");
+  const stripped = compact.replace(SOURCE_FAMILY_SUFFIX, "");
+  return stripped || (sourceKey || "").trim().toLowerCase();
+}
+
+const samePlayRecordSourceFamily = (a: string, b: string): boolean => {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return a.length >= 2 && b.length >= 2 && (a.includes(b) || b.includes(a));
+};
+
+const parsePlayRecordKey = (key: string): { source: string; id: string } => {
+  const plusIndex = key.indexOf("+");
+  if (plusIndex < 0) return { source: key, id: "" };
+  return { source: key.slice(0, plusIndex), id: key.slice(plusIndex + 1) };
+};
+
+const getContinueWatchingIdentity = (item: RowItem): ContinueWatchingIdentity => {
+  const rawTitle = (item.title || "").trim();
+  const normalized = normalizeTitle(rawTitle);
+  return {
+    normalizedTitle: normalized || rawTitle.toLowerCase() || `${item.source}:${item.id}`,
+    year: normalizePlayRecordYear(item.year),
+    sourceFamily: normalizePlayRecordSourceFamily(item.sourceName, item.source),
+  };
+};
+
+/**
+ * 同一影片（归一化标题相同）满足以下任一条件即视为重复：
+ * - 两边都有年份：年份相同（跨源也算同一部）；
+ * - 至少一边缺年份：源名同家族（同源镜像合并，避免误合并不同源的同名作品）。
+ */
+const isSameContinueWatchingEntry = (
+  a: ContinueWatchingIdentity,
+  b: ContinueWatchingIdentity
+): boolean => {
+  if (a.normalizedTitle !== b.normalizedTitle) return false;
+  if (a.year && b.year) return a.year === b.year;
+  return samePlayRecordSourceFamily(a.sourceFamily, b.sourceFamily);
+};
+
+/** 继续观看：按最近播放时间排序，同片只保留最近一条进度。 */
+export function buildContinueWatchingItems(
+  records: Record<string, PlayRecord>
+): RowItem[] {
+  const sortedItems = Object.entries(records)
+    .map(([key, record]) => {
+      const { source, id } = parsePlayRecordKey(key);
+      return {
+        ...record,
+        id,
+        source,
+        progress: record.total_time > 0 ? record.play_time / record.total_time : 0,
+        poster: record.cover,
+        sourceName: record.source_name,
+        episodeIndex: record.index,
+        totalEpisodes: record.total_episodes,
+        lastPlayed: record.save_time,
+        play_time: record.play_time,
+      } as RowItem;
+    })
+    .sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0));
+
+  const deduped: RowItem[] = [];
+  const seen: ContinueWatchingIdentity[] = [];
+  for (const item of sortedItems) {
+    const identity = getContinueWatchingIdentity(item);
+    if (seen.some((existing) => isSameContinueWatchingEntry(identity, existing))) {
+      continue;
+    }
+    seen.push(identity);
+    deduped.push(item);
+  }
+  return deduped;
+}
 
 // 添加缓存项接口
 interface CacheItem {
@@ -158,25 +257,7 @@ const useHomeStore = create<HomeState>((set, get) => ({
           return;
         }
         const records = await PlayRecordManager.getAll();
-        const rowItems = Object.entries(records)
-          .map(([key, record]) => {
-            const [source, id] = key.split("+");
-            return {
-              ...record,
-              id,
-              source,
-              progress: record.total_time > 0 ? record.play_time / record.total_time : 0,
-              poster: record.cover,
-              sourceName: record.source_name,
-              episodeIndex: record.index,
-              totalEpisodes: record.total_episodes,
-              lastPlayed: record.save_time,
-              play_time: record.play_time,
-            };
-          })
-          // .filter((record) => record.progress !== undefined && record.progress > 0 && record.progress < 1)
-          .sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0));
-
+        const rowItems = buildContinueWatchingItems(records);
         set({ contentData: rowItems, hasMore: false });
       } else if (selectedCategory.type && selectedCategory.tag) {
         const result = await api.getDoubanData(

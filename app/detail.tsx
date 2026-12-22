@@ -1,31 +1,172 @@
-import React, { useEffect, useState } from "react";
-import { View, StyleSheet, Image, ScrollView, ActivityIndicator, Modal, FlatList } from "react-native";
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  ActivityIndicator,
+  Image,
+  ImageStyle,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  StyleProp,
+  View,
+  ViewStyle,
+} from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
+import { ArrowLeft, Check, Heart, Play, RotateCcw } from "lucide-react-native";
 import { ThemedView } from "@/components/ThemedView";
 import { ThemedText } from "@/components/ThemedText";
 import { StyledButton } from "@/components/StyledButton";
 import { DetailSkeleton } from "@/components/LoadingSkeleton";
-import useDetailStore from "@/stores/detailStore";
+import useDetailStore, { SearchResultWithResolution } from "@/stores/detailStore";
 import { primeVodPathPrefs } from "@/services/vodPath";
 import { sourceMetaText } from "@/utils/vodSpeed";
-import { FontAwesome } from "@expo/vector-icons";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import { api } from "@/services/api";
-import { getCommonResponsiveStyles } from "@/utils/ResponsiveStyles";
+import { Colors } from "@/constants/Colors";
 import ResponsiveNavigation from "@/components/navigation/ResponsiveNavigation";
 import ResponsiveHeader from "@/components/navigation/ResponsiveHeader";
 
+interface ActionButtonProps {
+  children: React.ReactNode;
+  onPress: () => void;
+  style?: StyleProp<ViewStyle>;
+  primary?: boolean;
+  disabled?: boolean;
+  hasTVPreferredFocus?: boolean;
+  accessibilityLabel?: string;
+}
+
+const ActionButton: React.FC<ActionButtonProps> = ({
+  children,
+  onPress,
+  style,
+  primary = false,
+  disabled = false,
+  hasTVPreferredFocus,
+  accessibilityLabel,
+}) => {
+  const [isFocused, setIsFocused] = useState(false);
+  return (
+    <Pressable
+      focusable={!disabled}
+      disabled={disabled}
+      onPress={onPress}
+      onFocus={() => setIsFocused(true)}
+      onBlur={() => setIsFocused(false)}
+      hasTVPreferredFocus={hasTVPreferredFocus}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      style={({ pressed }) => [
+        styles.actionButton,
+        primary ? styles.actionButtonPrimary : styles.actionButtonSecondary,
+        isFocused && styles.actionButtonFocused,
+        pressed && styles.actionButtonPressed,
+        disabled && styles.actionButtonDisabled,
+        style,
+      ]}
+    >
+      {children}
+    </Pressable>
+  );
+};
+
+interface SourceRowProps {
+  item: SearchResultWithResolution;
+  selected: boolean;
+  compact?: boolean;
+  isTV?: boolean;
+  hasTVPreferredFocus?: boolean;
+  onPress: (item: SearchResultWithResolution) => void;
+}
+
+const SourceRow: React.FC<SourceRowProps> = ({
+  item,
+  selected,
+  compact = false,
+  isTV = false,
+  hasTVPreferredFocus,
+  onPress,
+}) => {
+  const [isFocused, setIsFocused] = useState(false);
+  const episodeCount = Array.isArray(item.episodes) ? item.episodes.length : 0;
+  const meta = sourceMetaText(item.resolution, item, episodeCount);
+
+  return (
+    <Pressable
+      focusable
+      onPress={() => onPress(item)}
+      onFocus={() => setIsFocused(true)}
+      onBlur={() => setIsFocused(false)}
+      hasTVPreferredFocus={hasTVPreferredFocus}
+      accessibilityRole="button"
+      accessibilityState={{ selected }}
+      accessibilityLabel={`${item.source_name}，${meta}`}
+      style={({ pressed }) => [
+        styles.sourceRow,
+        compact && styles.sourceRowCompact,
+        isTV && styles.sourceRowTV,
+        selected && styles.sourceRowSelected,
+        isFocused && styles.sourceRowFocused,
+        pressed && styles.sourceRowPressed,
+      ]}
+    >
+      <View style={styles.sourceRowInfo}>
+        <ThemedText
+          style={[styles.sourceName, compact && styles.sourceNameCompact, isTV && styles.sourceNameTV]}
+          numberOfLines={1}
+        >
+          {item.source_name}
+        </ThemedText>
+        <ThemedText
+          style={[styles.sourceMeta, compact && styles.sourceMetaCompact, isTV && styles.sourceMetaTV]}
+          numberOfLines={2}
+        >
+          {meta}
+        </ThemedText>
+      </View>
+      {selected ? (
+        <View style={styles.selectedMark}>
+          <Check size={compact ? 16 : 18} color={Colors.dark.primary} strokeWidth={3} />
+        </View>
+      ) : null}
+    </Pressable>
+  );
+};
+
 export default function DetailScreen() {
-  const { q, source, id } = useLocalSearchParams<{ q: string; source?: string; id?: string }>();
+  const { q, source, id, group } = useLocalSearchParams<{
+    q?: string;
+    source?: string;
+    id?: string;
+    group?: string;
+  }>();
   const router = useRouter();
 
-  /** 播放源选择弹窗（原来把每个源平铺成长列表，现在收成一行 + 弹窗选择） */
-  const [isSourceModalVisible, setIsSourceModalVisible] = useState(false);
-
-  // 响应式布局配置
   const responsiveConfig = useResponsiveLayout();
-  const commonStyles = getCommonResponsiveStyles(responsiveConfig);
   const { deviceType, spacing } = responsiveConfig;
+  const isTV = deviceType === "tv";
+  const isTablet = deviceType === "tablet";
+  const useSplitLayout = isTV || (isTablet && !responsiveConfig.isPortrait);
+
+  const pagePadding = isTV ? Math.max(32, Math.min(96, responsiveConfig.screenWidth * 0.05)) : spacing;
+  const posterWidth = isTV
+    ? Math.min(292, Math.max(200, responsiveConfig.screenWidth * 0.15))
+    : 180;
+  const posterHeight = Math.round(posterWidth * 1.4);
+  const rightPanelWidth = isTV
+    ? responsiveConfig.screenWidth >= 1500
+      ? Math.min(640, Math.max(600, responsiveConfig.screenWidth * 0.33))
+      : Math.min(420, Math.max(260, responsiveConfig.screenWidth * 0.28))
+    : 320;
+  const columnGap = isTV ? (responsiveConfig.screenWidth >= 1500 ? 32 : 20) : 16;
+  const dynamicStyles = createResponsiveStyles({
+    deviceType,
+    spacing,
+    pagePadding,
+    posterWidth,
+    posterHeight,
+    rightPanelWidth,
+    columnGap,
+  });
 
   const {
     detail,
@@ -41,508 +182,799 @@ export default function DetailScreen() {
   } = useDetailStore();
 
   useEffect(() => {
+    // 聚合搜索页已经把 group 的源放进 detailStore：直接展示，不再重查 /api/search。
+    if (group && useDetailStore.getState().activeGroupKey === group) {
+      return () => {
+        abort();
+      };
+    }
     if (q) {
-      init(q, source, id);
+      void init(q, source, id);
     }
     return () => {
       abort();
     };
-  }, [abort, init, q, source, id]);
-
-  /** 速度与链路文案统一在 utils/vodSpeed.ts（播放页换源弹窗也用同一套） */
-
-  const handlePlay = (episodeIndex: number) => {
-    if (!detail) return;
-    abort(); // Cancel any ongoing fetches
-    router.push({
-      pathname: "/play",
-      params: {
-        // Pass necessary identifiers, the rest will be in the store
-        q: detail.title,
-        source: detail.source,
-        id: detail.id.toString(),
-        episodeIndex: episodeIndex.toString(),
-      },
-    });
-  };
+  }, [abort, group, id, init, q, source]);
 
   useEffect(() => {
     primeVodPathPrefs().catch(() => undefined);
   }, []);
 
+  const handleBack = useCallback(() => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace("/search");
+    }
+  }, [router]);
+
+  const handleGoSearch = useCallback(() => {
+    router.replace("/search");
+  }, [router]);
+
+  const handleRetry = useCallback(() => {
+    if (q) {
+      void init(q, source, id);
+    } else {
+      handleGoSearch();
+    }
+  }, [handleGoSearch, id, init, q, source]);
+
+  const handlePlay = (episodeIndex: number) => {
+    if (!detail || detail.episodes.length === 0) return;
+    abort();
+    const safeIndex = Math.max(0, Math.min(episodeIndex, detail.episodes.length - 1));
+    router.push({
+      pathname: "/play",
+      params: {
+        q: detail.title,
+        source: detail.source,
+        id: detail.id.toString(),
+        episodeIndex: safeIndex.toString(),
+      },
+    });
+  };
+
+  const handleSelectSource = (item: SearchResultWithResolution) => {
+    void setDetail(item);
+  };
+
+  const handleToggleFavorite = () => {
+    void toggleFavorite();
+  };
+
+  const renderTvTopBar = () => (
+    <View style={dynamicStyles.tvTopBar}>
+      <StyledButton variant="ghost" onPress={handleBack} style={dynamicStyles.tvBackButton}>
+        <ArrowLeft size={20} color="#ffffff" />
+        <ThemedText style={dynamicStyles.tvBackButtonText}>返回</ThemedText>
+      </StyledButton>
+    </View>
+  );
+
+  const renderStatePage = (message: string, actionLabel: string, onAction: () => void) => {
+    const stateContent = (
+      <ThemedView style={[dynamicStyles.page, dynamicStyles.centerPage]}>
+        {isTV ? renderTvTopBar() : null}
+        <View style={dynamicStyles.centerContent}>
+          <ThemedText style={dynamicStyles.stateTitle}>{message}</ThemedText>
+          <StyledButton
+            variant="primary"
+            onPress={onAction}
+            hasTVPreferredFocus={isTV}
+            style={dynamicStyles.retryButton}
+          >
+            <RotateCcw size={18} color="#04130b" />
+            <ThemedText style={dynamicStyles.retryButtonText}>{actionLabel}</ThemedText>
+          </StyledButton>
+        </View>
+      </ThemedView>
+    );
+
+    if (isTV) {
+      return stateContent;
+    }
+    return (
+      <ResponsiveNavigation>
+        <ResponsiveHeader title="详情" showBackButton />
+        {stateContent}
+      </ResponsiveNavigation>
+    );
+  };
+
   if (loading) {
+    if (isTV) {
+      return (
+        <ThemedView style={[dynamicStyles.page, dynamicStyles.tvPage]}>
+          {renderTvTopBar()}
+          <DetailSkeleton />
+        </ThemedView>
+      );
+    }
     return <DetailSkeleton />;
   }
 
   if (error) {
-    const content = (
-      <ThemedView style={[commonStyles.safeContainer, commonStyles.center]}>
-        <ThemedText type="subtitle" style={commonStyles.textMedium}>
-          {error}
-        </ThemedText>
-      </ThemedView>
-    );
-
-    if (deviceType === "tv") {
-      return content;
-    }
-
-    return (
-      <ResponsiveNavigation>
-        <ResponsiveHeader title="详情" showBackButton />
-        {content}
-      </ResponsiveNavigation>
+    return renderStatePage(
+      error,
+      q ? "重试" : "返回搜索",
+      q ? handleRetry : handleGoSearch,
     );
   }
 
   if (!detail) {
-    const content = (
-      <ThemedView style={[commonStyles.safeContainer, commonStyles.center]}>
-        <ThemedText type="subtitle">未找到详情信息</ThemedText>
-      </ThemedView>
-    );
-
-    if (deviceType === "tv") {
-      return content;
-    }
-
-    return (
-      <ResponsiveNavigation>
-        <ResponsiveHeader title="详情" showBackButton />
-        {content}
-      </ResponsiveNavigation>
+    return renderStatePage(
+      "未找到详情信息",
+      q ? "重试" : "返回搜索",
+      q ? handleRetry : handleGoSearch,
     );
   }
 
-  // 动态样式
-  const dynamicStyles = createResponsiveStyles(deviceType, spacing);
+  const typeLabel =
+    detail.type_name || detail.class || (detail.episodes.length > 1 ? "剧集" : "");
+  const metaChips = [
+    detail.year,
+    typeLabel,
+    detail.episodes.length > 0
+      ? detail.episodes.length > 1
+        ? `全 ${detail.episodes.length} 集`
+        : "1 集"
+      : "",
+    detail.resolution || "",
+  ].filter((value): value is string => Boolean(value));
 
-  /** 源选择弹窗（排序由 store 保证：清晰度 → 实测速度） */
-  const sourceModal = (
-    <Modal
-      animationType="fade"
-      transparent
-      visible={isSourceModalVisible}
-      onRequestClose={() => setIsSourceModalVisible(false)}
-    >
-      <View style={dynamicStyles.modalBackdrop}>
-        <View style={dynamicStyles.modalCard}>
-          <ThemedText style={dynamicStyles.modalTitle}>选择播放源（按清晰度排序）</ThemedText>
-          <FlatList
-            data={searchResults}
-            keyExtractor={(item) => `${item.source}-${item.id}`}
-            renderItem={({ item, index }) => {
-              const selected = detail?.source === item.source;
-              return (
-                <StyledButton
-                  onPress={() => {
-                    setDetail(item);
-                    setIsSourceModalVisible(false);
-                  }}
-                  hasTVPreferredFocus={selected || index === 0}
-                  isSelected={selected}
-                  style={dynamicStyles.srcRow}
-                >
-                  <View style={dynamicStyles.srcRowInner}>
-                    <ThemedText style={dynamicStyles.srcName} numberOfLines={1}>
-                      {item.source_name}
-                    </ThemedText>
-                    <ThemedText style={dynamicStyles.srcMeta}>
-                      {sourceMetaText(item.resolution, item, item.episodes.length)}
-                    </ThemedText>
-                  </View>
-                </StyledButton>
-              );
-            }}
-          />
-          <StyledButton onPress={() => setIsSourceModalVisible(false)} style={dynamicStyles.modalClose} text="关闭" />
-        </View>
+  const renderMetaChips = () => {
+    if (metaChips.length === 0) return null;
+    return (
+      <View style={dynamicStyles.chipsRow}>
+        {metaChips.map((label, index) => (
+          <View key={`${label}-${index}`} style={dynamicStyles.chip}>
+            <ThemedText style={dynamicStyles.chipText}>{label}</ThemedText>
+          </View>
+        ))}
       </View>
-    </Modal>
-  );
-
-  const renderDetailContent = () => {
-    if (deviceType === "mobile") {
-      // 移动端垂直布局
-      return (
-        <ScrollView style={dynamicStyles.scrollContainer}>
-          {/* 海报和基本信息 */}
-          <View style={dynamicStyles.mobileTopContainer}>
-            <Image source={api.getImageSource(detail.poster)} style={dynamicStyles.mobilePoster} />
-            <View style={dynamicStyles.mobileInfoContainer}>
-              <View style={dynamicStyles.titleContainer}>
-                <ThemedText style={dynamicStyles.title} numberOfLines={2}>
-                  {detail.title}
-                </ThemedText>
-                <StyledButton onPress={toggleFavorite} variant="ghost" style={dynamicStyles.favoriteButton}>
-                  <FontAwesome
-                    name={isFavorited ? "heart" : "heart-o"}
-                    size={20}
-                    color={isFavorited ? "#feff5f" : "#ccc"}
-                  />
-                </StyledButton>
-              </View>
-              <View style={dynamicStyles.metaContainer}>
-                <ThemedText style={dynamicStyles.metaText}>{detail.year}</ThemedText>
-                <ThemedText style={dynamicStyles.metaText}>{detail.type_name}</ThemedText>
-              </View>
-            </View>
-          </View>
-
-          {/* 描述 */}
-          <View style={dynamicStyles.descriptionContainer}>
-            <ThemedText style={dynamicStyles.description}>{detail.desc}</ThemedText>
-          </View>
-
-          {/* 播放源 */}
-          <View style={dynamicStyles.sourcesContainer}>
-            <View style={dynamicStyles.sourcesTitleContainer}>
-              <ThemedText style={dynamicStyles.sourcesTitle}>播放源 ({searchResults.length})</ThemedText>
-              {!allSourcesLoaded && <ActivityIndicator style={{ marginLeft: 10 }} />}
-            </View>
-            <StyledButton
-              onPress={() => setIsSourceModalVisible(true)}
-              hasTVPreferredFocus
-              style={dynamicStyles.sourcePicker}
-            >
-              <View style={dynamicStyles.sourcePickerInner}>
-                <ThemedText style={dynamicStyles.sourcePickerName} numberOfLines={1}>
-                  {detail.source_name}
-                </ThemedText>
-                <ThemedText style={dynamicStyles.sourcePickerMeta}>
-                  {sourceMetaText(detail.resolution, detail, detail.episodes.length)}
-                </ThemedText>
-                <ThemedText style={dynamicStyles.sourcePickerAction}>更换（{searchResults.length} 个源）▾</ThemedText>
-              </View>
-            </StyledButton>
-          </View>
-
-          {/* 剧集列表 */}
-          <View style={dynamicStyles.episodesContainer}>
-            <ThemedText style={dynamicStyles.episodesTitle}>播放列表</ThemedText>
-            <View style={dynamicStyles.episodeList}>
-              {detail.episodes.map((episode, index) => (
-                <StyledButton
-                  key={index}
-                  style={dynamicStyles.episodeButton}
-                  onPress={() => handlePlay(index)}
-                  text={`第 ${index + 1} 集`}
-                  textStyle={dynamicStyles.episodeButtonText}
-                />
-              ))}
-            </View>
-          </View>
-          {sourceModal}
-        </ScrollView>
-      );
-    } else {
-      // 平板和TV端水平布局
-      return (
-        <ScrollView style={dynamicStyles.scrollContainer}>
-          <View style={dynamicStyles.topContainer}>
-            <Image source={api.getImageSource(detail.poster)} style={dynamicStyles.poster} />
-            <View style={dynamicStyles.infoContainer}>
-              <View style={dynamicStyles.titleContainer}>
-                <ThemedText style={dynamicStyles.title} numberOfLines={1} ellipsizeMode="tail">
-                  {detail.title}
-                </ThemedText>
-                <StyledButton onPress={toggleFavorite} variant="ghost" style={dynamicStyles.favoriteButton}>
-                  <FontAwesome
-                    name={isFavorited ? "heart" : "heart-o"}
-                    size={24}
-                    color={isFavorited ? "#feff5f" : "#ccc"}
-                  />
-                </StyledButton>
-              </View>
-              <View style={dynamicStyles.metaContainer}>
-                <ThemedText style={dynamicStyles.metaText}>{detail.year}</ThemedText>
-                <ThemedText style={dynamicStyles.metaText}>{detail.type_name}</ThemedText>
-              </View>
-
-              <ScrollView style={dynamicStyles.descriptionScrollView}>
-                <ThemedText style={dynamicStyles.description}>{detail.desc}</ThemedText>
-              </ScrollView>
-            </View>
-          </View>
-
-          <View style={dynamicStyles.bottomContainer}>
-            <View style={dynamicStyles.sourcesContainer}>
-              <View style={dynamicStyles.sourcesTitleContainer}>
-                <ThemedText style={dynamicStyles.sourcesTitle}>选择播放源 共 {searchResults.length} 个</ThemedText>
-                {!allSourcesLoaded && <ActivityIndicator style={{ marginLeft: 10 }} />}
-              </View>
-              <StyledButton
-                onPress={() => setIsSourceModalVisible(true)}
-                hasTVPreferredFocus
-                style={dynamicStyles.sourcePicker}
-              >
-                <View style={dynamicStyles.sourcePickerInner}>
-                  <ThemedText style={dynamicStyles.sourcePickerName} numberOfLines={1}>
-                    {detail.source_name}
-                  </ThemedText>
-                  <ThemedText style={dynamicStyles.sourcePickerMeta}>
-                    {sourceMetaText(detail.resolution, detail, detail.episodes.length)}
-                  </ThemedText>
-                  <ThemedText style={dynamicStyles.sourcePickerAction}>更换（{searchResults.length} 个源）▾</ThemedText>
-                </View>
-              </StyledButton>
-            </View>
-            <View style={dynamicStyles.episodesContainer}>
-              <ThemedText style={dynamicStyles.episodesTitle}>播放列表</ThemedText>
-              <ScrollView contentContainerStyle={dynamicStyles.episodeList}>
-                {detail.episodes.map((episode, index) => (
-                  <StyledButton
-                    key={index}
-                    style={dynamicStyles.episodeButton}
-                    onPress={() => handlePlay(index)}
-                    text={`第 ${index + 1} 集`}
-                    textStyle={dynamicStyles.episodeButtonText}
-                  />
-                ))}
-              </ScrollView>
-            </View>
-          </View>
-          {sourceModal}
-        </ScrollView>
-      );
-    }
+    );
   };
 
+  const renderEpisodes = (compact: boolean) => {
+    if (detail.episodes.length === 0) {
+      return <ThemedText style={dynamicStyles.mutedText}>暂无剧集</ThemedText>;
+    }
+    return (
+      <View style={dynamicStyles.episodeGrid}>
+        {detail.episodes.map((_, index) => (
+          <StyledButton
+            key={index}
+            style={compact ? dynamicStyles.episodeButtonMobile : dynamicStyles.episodeButton}
+            text={`第 ${index + 1} 集`}
+            textStyle={dynamicStyles.episodeButtonText}
+            onPress={() => handlePlay(index)}
+          />
+        ))}
+      </View>
+    );
+  };
+
+  const renderPoster = (style: ViewStyle, fallbackLines: number) => {
+    if (detail.poster) {
+      return (
+        <Image
+          source={api.getImageSource(detail.poster)}
+          style={style as ImageStyle}
+          resizeMode="cover"
+        />
+      );
+    }
+    return (
+      <View style={[style, dynamicStyles.posterFallback]}>
+        <ThemedText style={dynamicStyles.posterFallbackText} numberOfLines={fallbackLines}>
+          {detail.title}
+        </ThemedText>
+      </View>
+    );
+  };
+
+  const renderSourceList = (compact: boolean) => {
+    if (searchResults.length === 0) {
+      return <ThemedText style={dynamicStyles.mutedText}>暂无播放源</ThemedText>;
+    }
+    const selectedIndex = searchResults.findIndex((item) => item.source === detail.source);
+    return searchResults.map((item, index) => (
+      <SourceRow
+        key={`${item.source}-${item.id}-${index}`}
+        item={item}
+        selected={detail.source === item.source}
+        compact={compact}
+        isTV={isTV}
+        hasTVPreferredFocus={
+          isTV && (detail.source === item.source || (selectedIndex < 0 && index === 0))
+        }
+        onPress={handleSelectSource}
+      />
+    ));
+  };
+
+  const renderSplitLayout = () => (
+    <>
+      {isTV ? renderTvTopBar() : null}
+      <View style={dynamicStyles.splitRow}>
+        <View style={dynamicStyles.leftColumn}>
+          {renderPoster(dynamicStyles.tvPoster, 4)}
+        </View>
+
+        <View style={dynamicStyles.middleColumn}>
+          <ScrollView
+            style={dynamicStyles.middleScroll}
+            contentContainerStyle={dynamicStyles.middleScrollContent}
+            showsVerticalScrollIndicator={false}
+          >
+            <ThemedText style={dynamicStyles.tvTitle} numberOfLines={2}>
+              {detail.title}
+            </ThemedText>
+            {renderMetaChips()}
+            <ThemedText style={dynamicStyles.tvDesc}>{detail.desc || "暂无简介"}</ThemedText>
+
+            <View style={dynamicStyles.actionsRow}>
+              <ActionButton
+                primary
+                onPress={() => handlePlay(0)}
+                disabled={detail.episodes.length === 0}
+                style={dynamicStyles.playButton}
+                accessibilityLabel="立即播放"
+              >
+                <Play size={isTV ? 24 : 20} color="#04130b" fill="#04130b" />
+                <ThemedText style={dynamicStyles.playButtonText}>立即播放</ThemedText>
+              </ActionButton>
+              <ActionButton
+                onPress={handleToggleFavorite}
+                style={dynamicStyles.favoriteButton}
+                accessibilityLabel={isFavorited ? "取消收藏" : "收藏"}
+              >
+                <Heart
+                  size={isTV ? 24 : 20}
+                  color={isFavorited ? "#feff5f" : "#d5d8dc"}
+                  fill={isFavorited ? "#feff5f" : "transparent"}
+                />
+              </ActionButton>
+            </View>
+
+            <View style={dynamicStyles.episodesSection}>
+              <View style={dynamicStyles.sectionHeader}>
+                <ThemedText style={dynamicStyles.sectionTitle}>播放列表</ThemedText>
+                {detail.episodes.length > 0 ? (
+                  <ThemedText style={dynamicStyles.sectionMeta}>
+                    共 {detail.episodes.length} 集
+                  </ThemedText>
+                ) : null}
+              </View>
+              {renderEpisodes(false)}
+            </View>
+          </ScrollView>
+        </View>
+
+        <View style={dynamicStyles.sourcePanel}>
+          <View style={dynamicStyles.sourcePanelHeader}>
+            <ThemedText style={dynamicStyles.sourcePanelTitle}>播放源</ThemedText>
+            <View style={dynamicStyles.sourceCountRow}>
+              {!allSourcesLoaded ? (
+                <ActivityIndicator
+                  size="small"
+                  color={Colors.dark.primary}
+                  style={dynamicStyles.sourceLoading}
+                />
+              ) : null}
+              <ThemedText style={dynamicStyles.sectionMeta}>
+                {searchResults.length} 个源
+              </ThemedText>
+            </View>
+          </View>
+          <ScrollView
+            style={dynamicStyles.sourceList}
+            contentContainerStyle={dynamicStyles.sourceListContent}
+            showsVerticalScrollIndicator={false}
+          >
+            {renderSourceList(false)}
+          </ScrollView>
+        </View>
+      </View>
+    </>
+  );
+
+  const renderMobileLayout = () => (
+    <ScrollView
+      style={dynamicStyles.mobileScroll}
+      contentContainerStyle={dynamicStyles.mobileContent}
+      showsVerticalScrollIndicator={false}
+    >
+      <View style={dynamicStyles.mobileHero}>
+        {renderPoster(dynamicStyles.mobilePoster, 3)}
+        <View style={dynamicStyles.mobileHeroInfo}>
+          <ThemedText style={dynamicStyles.mobileTitle} numberOfLines={2}>
+            {detail.title}
+          </ThemedText>
+          {renderMetaChips()}
+          <ThemedText style={dynamicStyles.mobileDesc} numberOfLines={4}>
+            {detail.desc || "暂无简介"}
+          </ThemedText>
+        </View>
+      </View>
+
+      <View style={dynamicStyles.actionsRow}>
+        <ActionButton
+          primary
+          onPress={() => handlePlay(0)}
+          disabled={detail.episodes.length === 0}
+          style={dynamicStyles.playButtonMobile}
+          accessibilityLabel="立即播放"
+        >
+          <Play size={18} color="#04130b" fill="#04130b" />
+          <ThemedText style={dynamicStyles.playButtonText}>立即播放</ThemedText>
+        </ActionButton>
+        <ActionButton
+          onPress={handleToggleFavorite}
+          style={dynamicStyles.favoriteButtonMobile}
+          accessibilityLabel={isFavorited ? "取消收藏" : "收藏"}
+        >
+          <Heart
+            size={20}
+            color={isFavorited ? "#feff5f" : "#d5d8dc"}
+            fill={isFavorited ? "#feff5f" : "transparent"}
+          />
+        </ActionButton>
+      </View>
+
+      <View style={dynamicStyles.sectionBlock}>
+        <View style={dynamicStyles.sectionHeader}>
+          <ThemedText style={dynamicStyles.sectionTitle}>播放源</ThemedText>
+          <View style={dynamicStyles.sourceCountRow}>
+            {!allSourcesLoaded ? (
+              <ActivityIndicator
+                size="small"
+                color={Colors.dark.primary}
+                style={dynamicStyles.sourceLoading}
+              />
+            ) : null}
+            <ThemedText style={dynamicStyles.sectionMeta}>
+              {searchResults.length} 个源
+            </ThemedText>
+          </View>
+        </View>
+        {renderSourceList(true)}
+      </View>
+
+      <View style={dynamicStyles.sectionBlock}>
+        <View style={dynamicStyles.sectionHeader}>
+          <ThemedText style={dynamicStyles.sectionTitle}>播放列表</ThemedText>
+          {detail.episodes.length > 0 ? (
+            <ThemedText style={dynamicStyles.sectionMeta}>
+              共 {detail.episodes.length} 集
+            </ThemedText>
+          ) : null}
+        </View>
+        {renderEpisodes(true)}
+      </View>
+    </ScrollView>
+  );
+
   const content = (
-    <ThemedView style={[commonStyles.container, { paddingTop: deviceType === "tv" ? 40 : 0 }]}>
-      {renderDetailContent()}
+    <ThemedView style={[dynamicStyles.page, dynamicStyles.tvPage]}>
+      {useSplitLayout ? renderSplitLayout() : renderMobileLayout()}
     </ThemedView>
   );
 
-  // 根据设备类型决定是否包装在响应式导航中
-  if (deviceType === "tv") {
+  if (isTV) {
     return content;
   }
 
   return (
     <ResponsiveNavigation>
-      <ResponsiveHeader title={detail?.title || "详情"} showBackButton />
+      <ResponsiveHeader title={detail.title || "详情"} showBackButton />
       {content}
     </ResponsiveNavigation>
   );
 }
 
-const createResponsiveStyles = (deviceType: string, spacing: number) => {
+const createResponsiveStyles = ({
+  deviceType,
+  spacing,
+  pagePadding,
+  posterWidth,
+  posterHeight,
+  rightPanelWidth,
+  columnGap,
+}: {
+  deviceType: string;
+  spacing: number;
+  pagePadding: number;
+  posterWidth: number;
+  posterHeight: number;
+  rightPanelWidth: number;
+  columnGap: number;
+}) => {
   const isTV = deviceType === "tv";
-  const isTablet = deviceType === "tablet";
   const isMobile = deviceType === "mobile";
+  const isTablet = deviceType === "tablet";
 
   return StyleSheet.create({
-    scrollContainer: {
+    page: {
+      flex: 1,
+      paddingHorizontal: 0,
+      backgroundColor: "#0B0B0C",
+    },
+    tvPage: {
+      paddingTop: 0,
+    },
+    centerPage: {
       flex: 1,
     },
-
-    // 移动端专用样式
-    mobileTopContainer: {
-      paddingHorizontal: spacing,
-      paddingTop: spacing,
-      paddingBottom: spacing / 2,
-    },
-    mobilePoster: {
-      width: "100%",
-      height: 280,
-      borderRadius: 8,
-      alignSelf: "center",
-      marginBottom: spacing,
-    },
-    mobileInfoContainer: {
+    centerContent: {
       flex: 1,
-    },
-    descriptionContainer: {
-      paddingHorizontal: spacing,
-      paddingBottom: spacing,
-    },
-
-    // 平板和TV端样式
-    topContainer: {
-      flexDirection: "row",
-      padding: spacing,
-    },
-    poster: {
-      width: isTV ? 200 : 160,
-      height: isTV ? 300 : 240,
-      borderRadius: 8,
-    },
-    infoContainer: {
-      flex: 1,
-      marginLeft: spacing,
-      justifyContent: "flex-start",
-    },
-    descriptionScrollView: {
-      height: 150,
-    },
-
-    // 通用样式
-    titleContainer: {
-      flexDirection: "row",
-      alignItems: "center",
-      marginBottom: spacing / 2,
-    },
-    title: {
-      paddingTop: 16,
-      fontSize: isMobile ? 20 : isTablet ? 24 : 28,
-      fontWeight: "bold",
-      flexShrink: 1,
-      color: "white",
-    },
-    favoriteButton: {
-      padding: 10,
-      marginLeft: 10,
-      backgroundColor: "transparent",
-    },
-    metaContainer: {
-      flexDirection: "row",
-      marginBottom: spacing / 2,
-    },
-    metaText: {
-      color: "#aaa",
-      marginRight: spacing / 2,
-      fontSize: isMobile ? 12 : 14,
-    },
-    description: {
-      fontSize: isMobile ? 13 : 14,
-      color: "#ccc",
-      lineHeight: isMobile ? 18 : 22,
-    },
-
-    // 播放源和剧集样式
-    bottomContainer: {
-      paddingHorizontal: spacing,
-    },
-    sourcesContainer: {
-      marginTop: spacing,
-    },
-    sourcesTitleContainer: {
-      flexDirection: "row",
-      alignItems: "center",
-      marginBottom: spacing / 2,
-    },
-    sourcesTitle: {
-      fontSize: isMobile ? 16 : isTablet ? 18 : 20,
-      fontWeight: "bold",
-      color: "white",
-    },
-    /** 播放源选择器（一行） */
-    sourcePicker: {
-      marginTop: spacing / 2,
-      borderRadius: 10,
-    },
-    sourcePickerInner: {
-      flexDirection: "column",
-      alignItems: "flex-start",
-    },
-    sourcePickerName: {
-      fontSize: isMobile ? 14 : 15,
-      fontWeight: "600",
-      color: "white",
-    },
-    sourcePickerMeta: {
-      fontSize: isMobile ? 12 : 13,
-      color: "#bbb",
-      marginTop: 2,
-    },
-    sourcePickerAction: {
-      fontSize: isMobile ? 12 : 13,
-      color: "#7cc4ff",
-      marginTop: 4,
-    },
-    modalBackdrop: {
-      flex: 1,
-      backgroundColor: "rgba(0,0,0,0.7)",
       justifyContent: "center",
       alignItems: "center",
-      padding: spacing,
+      paddingHorizontal: spacing * 2,
+      paddingBottom: isTV ? 60 : 32,
     },
-    modalCard: {
-      width: isMobile ? "92%" : isTablet ? 520 : 620,
-      maxHeight: "80%",
-      backgroundColor: "#1c1d21",
-      borderRadius: 12,
-      padding: spacing,
+    stateTitle: {
+      color: "#e6e8ea",
+      fontSize: isMobile ? 16 : 20,
+      fontWeight: "600",
+      textAlign: "center",
+      marginBottom: spacing * 2,
     },
-    modalTitle: {
-      fontSize: isMobile ? 15 : 17,
-      fontWeight: "bold",
-      color: "white",
-      marginBottom: spacing / 2,
-    },
-    srcRow: {
-      marginVertical: 3,
+    retryButton: {
+      minWidth: 132,
       borderRadius: 8,
+      backgroundColor: Colors.dark.primary,
     },
-    srcRowInner: {
-      flexDirection: "column",
-      alignItems: "flex-start",
-    },
-    srcName: {
-      fontSize: isMobile ? 14 : 15,
-      color: "white",
-      fontWeight: "500",
-    },
-    srcMeta: {
-      fontSize: isMobile ? 12 : 13,
-      color: "#aaa",
-      marginTop: 2,
-    },
-    modalClose: {
-      marginTop: spacing / 2,
-      alignSelf: "flex-end",
-    },
-    sourceList: {
-      flexDirection: "row",
-      flexWrap: "wrap",
-    },
-    sourceButton: {
-      margin: isMobile ? 4 : 8,
-      minHeight: isMobile ? 36 : 44,
-    },
-    sourceButtonText: {
-      color: "white",
-      fontSize: isMobile ? 14 : 16,
-    },
-    badge: {
-      backgroundColor: "#666",
-      borderRadius: 10,
-      paddingHorizontal: 6,
-      paddingVertical: 2,
+    retryButtonText: {
+      color: "#04130b",
+      fontSize: 16,
+      fontWeight: "700",
       marginLeft: 8,
     },
-    badgeText: {
-      color: "#fff",
-      fontSize: isMobile ? 10 : 12,
-      fontWeight: "bold",
-      paddingBottom: 2.5,
+    tvTopBar: {
+      paddingHorizontal: pagePadding,
+      paddingTop: 24,
+      paddingBottom: 8,
+      flexDirection: "row",
+      alignItems: "center",
     },
-    selectedBadge: {
-      backgroundColor: "#4c4c4c",
+    tvBackButton: {
+      alignSelf: "flex-start",
+      minHeight: 44,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      borderRadius: 8,
+      backgroundColor: "#151916",
+      borderWidth: 1,
+      borderColor: "#2a312d",
     },
-
-    episodesContainer: {
-      marginTop: spacing,
+    tvBackButtonText: {
+      color: "#ffffff",
+      fontSize: 16,
+      fontWeight: "600",
+      marginLeft: 8,
+    },
+    splitRow: {
+      flex: 1,
+      flexDirection: "row",
+      alignItems: "stretch",
+      paddingHorizontal: pagePadding,
+      paddingBottom: pagePadding / 2,
+    },
+    leftColumn: {
+      width: posterWidth,
+      marginRight: columnGap,
+    },
+    tvPoster: {
+      width: posterWidth,
+      height: posterHeight,
+      borderRadius: 8,
+      backgroundColor: "#15181b",
+    },
+    posterFallback: {
+      justifyContent: "center",
+      alignItems: "center",
+      padding: 12,
+    },
+    posterFallbackText: {
+      color: "#7f858b",
+      fontSize: 14,
+      textAlign: "center",
+    },
+    middleColumn: {
+      flex: 1,
+      minWidth: 0,
+      marginRight: columnGap,
+    },
+    middleScroll: {
+      flex: 1,
+    },
+    middleScrollContent: {
       paddingBottom: spacing * 2,
     },
-    episodesTitle: {
-      fontSize: isMobile ? 16 : isTablet ? 18 : 20,
-      fontWeight: "bold",
-      marginBottom: spacing / 2,
-      color: "white",
+    tvTitle: {
+      color: "#ffffff",
+      fontSize: isTV ? 46 : 28,
+      lineHeight: isTV ? 56 : 36,
+      fontWeight: "700",
+      marginBottom: 12,
     },
-    episodeList: {
+    chipsRow: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      marginBottom: 8,
+    },
+    chip: {
+      backgroundColor: "#1c1f22",
+      borderRadius: 6,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      marginRight: 8,
+      marginBottom: 6,
+    },
+    chipText: {
+      color: "#d4d8dc",
+      fontSize: isMobile ? 12 : isTV ? 14 : 13,
+      fontWeight: "500",
+    },
+    tvDesc: {
+      color: "#b7bdc3",
+      fontSize: isTV ? 20 : 14,
+      lineHeight: isTV ? 30 : 22,
+      marginBottom: 20,
+    },
+    actionsRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      marginBottom: 20,
+    },
+    playButton: {
+      minWidth: isTV ? 220 : 150,
+      minHeight: isTV ? 60 : 50,
+      paddingHorizontal: isTV ? 28 : 18,
+      marginRight: 12,
+    },
+    playButtonMobile: {
+      flex: 1,
+      minHeight: 50,
+      paddingHorizontal: 18,
+      marginRight: 12,
+    },
+    playButtonText: {
+      color: "#04130b",
+      fontSize: isMobile ? 16 : 18,
+      fontWeight: "700",
+      marginLeft: 8,
+    },
+    favoriteButton: {
+      width: isTV ? 60 : 50,
+      height: isTV ? 60 : 50,
+    },
+    favoriteButtonMobile: {
+      width: 50,
+      height: 50,
+    },
+    episodesSection: {
+      marginTop: 4,
+    },
+    sectionBlock: {
+      marginTop: spacing * 1.5,
+    },
+    sectionHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      marginBottom: 10,
+    },
+    sectionTitle: {
+      color: "#ffffff",
+      fontSize: isTV ? 22 : isTablet ? 18 : 17,
+      fontWeight: "700",
+    },
+    sectionMeta: {
+      color: "#8f959c",
+      fontSize: isTV ? 14 : 12,
+    },
+    sourceCountRow: {
+      flexDirection: "row",
+      alignItems: "center",
+    },
+    sourceLoading: {
+      marginRight: 8,
+    },
+    episodeGrid: {
       flexDirection: "row",
       flexWrap: "wrap",
     },
     episodeButton: {
-      margin: isMobile ? 3 : 5,
-      minHeight: isMobile ? 32 : 36,
+      marginRight: 8,
+      marginBottom: 8,
+      minWidth: isTV ? 92 : 78,
+      minHeight: isTV ? 46 : 38,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 8,
+    },
+    episodeButtonMobile: {
+      marginRight: 8,
+      marginBottom: 8,
+      minWidth: 78,
+      minHeight: 40,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 8,
     },
     episodeButtonText: {
-      color: "white",
-      fontSize: isMobile ? 12 : 14,
+      color: "#ffffff",
+      fontSize: isMobile ? 13 : 14,
+    },
+    sourcePanel: {
+      width: rightPanelWidth,
+      backgroundColor: "#111416",
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: "#22272b",
+      padding: isTV ? 20 : 14,
+      overflow: "hidden",
+      flexShrink: 0,
+    },
+    sourcePanelHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      marginBottom: 14,
+    },
+    sourcePanelTitle: {
+      color: "#ffffff",
+      fontSize: isTV ? 26 : 18,
+      fontWeight: "700",
+    },
+    sourceList: {
+      flex: 1,
+    },
+    sourceListContent: {
+      paddingBottom: 4,
+    },
+    mutedText: {
+      color: "#8f959c",
+      fontSize: 13,
+    },
+    mobileScroll: {
+      flex: 1,
+    },
+    mobileContent: {
+      paddingHorizontal: spacing,
+      paddingTop: spacing,
+      paddingBottom: spacing * 3,
+    },
+    mobileHero: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      marginBottom: spacing * 1.5,
+    },
+    mobilePoster: {
+      width: 112,
+      height: 168,
+      borderRadius: 8,
+      backgroundColor: "#15181b",
+      flexShrink: 0,
+    },
+    mobileHeroInfo: {
+      flex: 1,
+      minWidth: 0,
+      marginLeft: 12,
+    },
+    mobileTitle: {
+      color: "#ffffff",
+      fontSize: 22,
+      lineHeight: 28,
+      fontWeight: "700",
+      marginBottom: 8,
+    },
+    mobileDesc: {
+      color: "#b7bdc3",
+      fontSize: 13,
+      lineHeight: 19,
     },
   });
 };
+
+const styles = StyleSheet.create({
+  actionButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 8,
+    borderWidth: 2,
+    borderColor: "transparent",
+  },
+  actionButtonPrimary: {
+    backgroundColor: Colors.dark.primary,
+  },
+  actionButtonSecondary: {
+    backgroundColor: "#1c1d21",
+    borderColor: "#2a2d31",
+  },
+  actionButtonFocused: {
+    borderColor: "#ffffff",
+    shadowColor: Colors.dark.primary,
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.7,
+    shadowRadius: 12,
+    elevation: 8,
+  },
+  actionButtonPressed: {
+    opacity: 0.85,
+  },
+  actionButtonDisabled: {
+    opacity: 0.45,
+  },
+  sourceRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#171a1c",
+    borderRadius: 8,
+    borderWidth: 2,
+    borderColor: "transparent",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 8,
+  },
+  sourceRowCompact: {
+    paddingVertical: 8,
+    marginBottom: 6,
+  },
+  sourceRowTV: {
+    paddingVertical: 14,
+    marginBottom: 10,
+  },
+  sourceRowSelected: {
+    backgroundColor: "rgba(0, 187, 94, 0.14)",
+    borderColor: "rgba(0, 187, 94, 0.75)",
+  },
+  sourceRowFocused: {
+    backgroundColor: "rgba(0, 187, 94, 0.2)",
+    borderColor: Colors.dark.primary,
+    shadowColor: Colors.dark.primary,
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.55,
+    shadowRadius: 10,
+    elevation: 7,
+  },
+  sourceRowPressed: {
+    opacity: 0.86,
+  },
+  sourceRowInfo: {
+    flex: 1,
+    minWidth: 0,
+  },
+  sourceName: {
+    color: "#f2f4f5",
+    fontSize: 16,
+    fontWeight: "600",
+  },
+  sourceNameCompact: {
+    fontSize: 14,
+  },
+  sourceNameTV: {
+    fontSize: 19,
+  },
+  sourceMeta: {
+    color: "#9a9da3",
+    fontSize: 13,
+    marginTop: 3,
+  },
+  sourceMetaCompact: {
+    fontSize: 12,
+  },
+  sourceMetaTV: {
+    fontSize: 14,
+    marginTop: 4,
+  },
+  selectedMark: {
+    marginLeft: 10,
+    width: 26,
+    alignItems: "center",
+  },
+});

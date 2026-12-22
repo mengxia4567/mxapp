@@ -33,11 +33,13 @@ import { useBackToHome } from "@/hooks/useBackToHome";
 import { useImmersiveFullscreen } from "@/hooks/useImmersiveFullscreen";
 import { useVideoFit } from "@/hooks/useVideoFit";
 import { useVideoSession } from "@/hooks/useVideoSession";
-import { useRouter, useFocusEffect } from "expo-router";
+import { usePathname, useRouter, useFocusEffect } from "expo-router";
+import { navigateTopLevel } from "@/utils/topLevelNav";
 
 export default function LiveScreen() {
   const { m3uUrl } = useSettingsStore();
   const router = useRouter();
+  const pathname = usePathname();
 
   // 响应式布局配置
   const responsiveConfig = useResponsiveLayout();
@@ -535,7 +537,11 @@ export default function LiveScreen() {
           <ThemedText style={liveStyles.emptyDesc}>
             请到「设置 → 直播源」填写订阅地址{"\n"}例如：https://你的服务器/live/tv.m3u
           </ThemedText>
-          <StyledButton text="去设置" variant="primary" onPress={() => router.push("/settings")} />
+          <StyledButton
+            text="去设置"
+            variant="primary"
+            onPress={() => navigateTopLevel(router, "/settings", pathname)}
+          />
         </View>
       )}
     </ThemedView>

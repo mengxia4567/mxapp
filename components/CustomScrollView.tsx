@@ -1,7 +1,7 @@
 import React, { useCallback, useRef, useState, useEffect } from "react";
 import { View, StyleSheet, ScrollView, ActivityIndicator, TouchableOpacity, BackHandler } from "react-native";
 import { ThemedText } from "@/components/ThemedText";
-import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
+import { useResponsiveLayout, getTvGridMetrics } from "@/hooks/useResponsiveLayout";
 import { getCommonResponsiveStyles } from "@/utils/ResponsiveStyles";
 
 interface CustomScrollViewProps {
@@ -34,11 +34,18 @@ const CustomScrollView: React.FC<CustomScrollViewProps> = ({
   const [showScrollToTop, setShowScrollToTop] = useState(false);
   const responsiveConfig = useResponsiveLayout();
   const commonStyles = getCommonResponsiveStyles(responsiveConfig);
-  const { deviceType } = responsiveConfig;
+  const { deviceType, spacing } = responsiveConfig;
+  const isTV = deviceType === "tv";
+  const tvGrid = isTV ? getTvGridMetrics(responsiveConfig.screenWidth) : null;
+  // 外层页面容器已经提供 spacing 的左右内边距，这里补齐到 TV 的 5% 安全边距。
+  const horizontalPadding = tvGrid
+    ? Math.max(0, tvGrid.safeMargin - spacing)
+    : spacing / 2;
+  const tvColumnGap = tvGrid?.columnGap ?? spacing;
 
   // 添加返回键处理逻辑
   useEffect(() => {
-    if (deviceType === 'tv') {
+    if (deviceType !== 'tv') {
       const backHandler = BackHandler.addEventListener('hardwareBackPress', () => {
         if (showScrollToTop) {
           scrollToTop();
@@ -52,7 +59,7 @@ const CustomScrollView: React.FC<CustomScrollViewProps> = ({
   }, [showScrollToTop,deviceType]);
 
   // 使用响应式列数，如果没有明确指定的话
-  const effectiveColumns = numColumns || responsiveConfig.columns;
+  const effectiveColumns = numColumns || tvGrid?.columns || responsiveConfig.columns;
 
   const handleScroll = useCallback(
     ({ nativeEvent }: { nativeEvent: any }) => {
@@ -60,13 +67,15 @@ const CustomScrollView: React.FC<CustomScrollViewProps> = ({
       const isCloseToBottom = layoutMeasurement.height + contentOffset.y >= contentSize.height - loadMoreThreshold;
 
       // 显示/隐藏返回顶部按钮
-      setShowScrollToTop(contentOffset.y > 200);
+      if (deviceType !== 'tv') {
+        setShowScrollToTop(contentOffset.y > 200);
+      }
 
       if (isCloseToBottom && !loadingMore && onEndReached) {
         onEndReached();
       }
     },
-    [onEndReached, loadingMore, loadMoreThreshold]
+    [onEndReached, loadingMore, loadMoreThreshold, deviceType]
   );
 
   const scrollToTop = () => {
@@ -133,8 +142,9 @@ const CustomScrollView: React.FC<CustomScrollViewProps> = ({
   // 动态样式
   const dynamicStyles = StyleSheet.create({
     listContent: {
+      paddingTop: isTV ? 8 : 0,
       paddingBottom: responsiveConfig.spacing * 2,
-      paddingHorizontal: responsiveConfig.spacing / 2,
+      paddingHorizontal: horizontalPadding,
     },
     rowContainer: {
       flexDirection: "row",
@@ -146,6 +156,9 @@ const CustomScrollView: React.FC<CustomScrollViewProps> = ({
     },
     partialRowContainer: {
       justifyContent: "flex-start",
+    },
+    tvItem: {
+      width: responsiveConfig.cardWidth,
     },
     itemContainer: {
       width: responsiveConfig.cardWidth,
@@ -178,18 +191,29 @@ const CustomScrollView: React.FC<CustomScrollViewProps> = ({
           <>
             {rows.map((row, rowIndex) => {
               const isFullRow = row.length === effectiveColumns;
-              const rowStyle = isFullRow ? dynamicStyles.fullRowContainer : dynamicStyles.partialRowContainer;
+              const rowStyle = isTV
+                ? undefined
+                : isFullRow ? dynamicStyles.fullRowContainer : dynamicStyles.partialRowContainer;
 
               return (
                 <View key={rowIndex} style={[dynamicStyles.rowContainer, rowStyle]}>
                   {row.map((item, itemIndex) => {
                     const actualIndex = rowIndex * effectiveColumns + itemIndex;
                     const isLastItemInPartialRow = !isFullRow && itemIndex === row.length - 1;
-                    const itemStyle = isLastItemInPartialRow ? dynamicStyles.itemContainer : dynamicStyles.itemWithMargin;
+                    const itemStyle = isTV
+                      ? [
+                          dynamicStyles.tvItem,
+                          itemIndex < row.length - 1 ? { marginRight: tvColumnGap } : null,
+                        ]
+                      : isFullRow
+                        ? dynamicStyles.itemContainer
+                        : isLastItemInPartialRow
+                          ? dynamicStyles.itemContainer
+                          : dynamicStyles.itemWithMargin;
 
                     const cardProps = {
                       key: actualIndex,
-                      style: isFullRow ? dynamicStyles.itemContainer : itemStyle,
+                      style: itemStyle,
                     };
 
                     return (

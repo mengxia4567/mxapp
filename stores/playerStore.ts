@@ -234,10 +234,12 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
         url: toPlayUrl(ep, detail!.source, path),
         title: `第 ${index + 1} 集`,
       }));
+      const requestedIndex = Number.isFinite(episodeIndex) ? Math.floor(episodeIndex) : 0;
+      const safeEpisodeIndex = Math.max(0, Math.min(requestedIndex, episodes.length - 1));
 
       set({
         isLoading: false,
-        currentEpisodeIndex: episodeIndex,
+        currentEpisodeIndex: safeEpisodeIndex,
         initialPosition: position || initialPositionFromRecord,
         playbackRate: savedPlaybackRate,
         episodes: mappedEpisodes,

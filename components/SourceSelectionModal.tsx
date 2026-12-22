@@ -5,6 +5,7 @@ import useDetailStore from "@/stores/detailStore";
 import usePlayerStore from "@/stores/playerStore";
 import { sourceMetaText } from "@/utils/vodSpeed";
 import Logger from "@/utils/Logger";
+import Toast from "react-native-toast-message";
 
 const logger = Logger.withTag("SourceSelectionModal");
 
@@ -13,9 +14,31 @@ export const SourceSelectionModal: React.FC = () => {
   const { searchResults, detail, setDetail } = useDetailStore();
 
   const onSelectSource = (index: number) => {
-    logger.debug("onSelectSource", index, searchResults[index].source, detail?.source);
-    if (searchResults[index].source !== detail?.source) {
-      const newDetail = searchResults[index];
+    const newDetail = searchResults[index];
+    if (!newDetail) return;
+    logger.debug("onSelectSource", index, newDetail.source, detail?.source);
+    if (newDetail.source !== detail?.source) {
+      const episodeCount = Array.isArray(newDetail.episodes) ? newDetail.episodes.length : 0;
+      if (episodeCount === 0) {
+        Toast.show({
+          type: "error",
+          text1: "无法切换播放源",
+          text2: "该播放源暂无可用剧集",
+        });
+        setShowSourceModal(false);
+        return;
+      }
+
+      const requestedIndex = currentEpisodeIndex >= 0 ? currentEpisodeIndex : 0;
+      const clampedIndex = Math.min(requestedIndex, episodeCount - 1);
+      if (currentEpisodeIndex >= 0 && clampedIndex !== currentEpisodeIndex) {
+        Toast.show({
+          type: "info",
+          text1: "已切换播放源",
+          text2: `新源共 ${episodeCount} 集，已从第 ${currentEpisodeIndex + 1} 集切到第 ${clampedIndex + 1} 集`,
+        });
+      }
+
       setDetail(newDetail);
 
       // Reload the video with the new source, preserving current position
@@ -23,7 +46,7 @@ export const SourceSelectionModal: React.FC = () => {
       loadVideo({
         source: newDetail.source,
         id: newDetail.id.toString(),
-        episodeIndex: currentEpisodeIndex,
+        episodeIndex: clampedIndex,
         title: newDetail.title,
         position: currentPosition,
       });

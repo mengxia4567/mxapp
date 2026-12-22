@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useCallback, useRef, forwardRef } from "react";
-import { View, Text, Image, StyleSheet, Pressable, TouchableOpacity, Alert, Animated, Platform } from "react-native";
+import React, { useState, useEffect, useCallback, useRef, forwardRef, useMemo } from "react";
+import { View, Text, Image, StyleSheet, Pressable, TouchableOpacity, Alert, Animated } from "react-native";
 import { useRouter } from "expo-router";
-import { Star, Play } from "lucide-react-native";
+import { Star } from "lucide-react-native";
 import { PlayRecordManager } from "@/services/storage";
 import { API } from "@/services/api";
 import { ThemedText } from "@/components/ThemedText";
@@ -55,11 +55,11 @@ const VideoCard = forwardRef<View, VideoCardProps>(
 
     const scale = useRef(new Animated.Value(1)).current;
 
-    const deviceType = useResponsiveLayout().deviceType;
-
-    const animatedStyle = {
-      transform: [{ scale }],
-    };
+    const { cardWidth, cardHeight } = useResponsiveLayout();
+    const styles = useMemo(
+      () => createStyles(cardWidth, cardHeight),
+      [cardWidth, cardHeight]
+    );
 
     const handlePress = () => {
       if (longPressTriggered.current) {
@@ -83,7 +83,7 @@ const VideoCard = forwardRef<View, VideoCardProps>(
     const handleFocus = useCallback(() => {
       setIsFocused(true);
       Animated.spring(scale, {
-        toValue: 1.05,
+        toValue: 1.03,
         damping: 15,
         stiffness: 200,
         useNativeDriver: true,
@@ -147,11 +147,32 @@ const VideoCard = forwardRef<View, VideoCardProps>(
 
     // 是否是继续观看的视频
     const isContinueWatching = progress !== undefined && progress > 0 && progress < 1;
+    const clampedProgress = Math.max(0, Math.min(1, progress || 0));
+    const progressPercent = Math.round(clampedProgress * 100);
+
+    const metaParts: string[] = [];
+    let topBadge = "";
+    if (isContinueWatching) {
+      metaParts.push(`已看 ${progressPercent}%`);
+      if (episodeIndex !== undefined) {
+        topBadge = `第${episodeIndex}集`;
+        if (year) metaParts.push(year);
+      } else if (year) {
+        topBadge = year;
+      }
+    } else {
+      topBadge = year || sourceName || "";
+      if (year && sourceName) {
+        metaParts.push(sourceName);
+      }
+    }
+    const metaText = metaParts.join(" · ");
 
     return (
-      <Animated.View style={[styles.wrapper, animatedStyle, { opacity: fadeAnim }]}>
+      <Animated.View style={[styles.wrapper, { opacity: fadeAnim }]}>
         <Pressable
-          android_ripple={Platform.isTV || deviceType !== 'tv' ? { color: 'transparent' } : { color: Colors.dark.link }}
+          ref={ref}
+          android_ripple={{ color: "transparent" }}
           onPress={handlePress}
           onLongPress={handleLongPress}
           onFocus={handleFocus}
@@ -162,55 +183,60 @@ const VideoCard = forwardRef<View, VideoCardProps>(
               zIndex: pressed ? 999 : 1, // 确保按下时有最高优先级
             },
           ]}
-          // activeOpacity={1}
           delayLongPress={1000}
         >
-          <View style={styles.card}>
-            <Image source={api.getImageSource(poster)} style={styles.poster} />
+          <Animated.View
+            style={[styles.posterViewport, { transform: [{ scale }] }]}
+          >
+            <View style={[styles.card, isFocused && styles.cardFocused]}>
+              <Image
+                source={api.getImageSource(poster)}
+                style={styles.poster}
+                resizeMode="cover"
+              />
+
+              {/* 进度条 */}
+              {isContinueWatching && (
+                <View style={styles.progressContainer}>
+                  <View
+                    style={[
+                      styles.progressBar,
+                      { width: `${clampedProgress * 100}%` },
+                    ]}
+                  />
+                </View>
+              )}
+
+              {topBadge ? (
+                <View style={styles.badgeContainer}>
+                  <Text style={styles.badgeText} numberOfLines={1}>
+                    {topBadge}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
             {isFocused && (
-              <View style={styles.overlay}>
-                {isContinueWatching && (
-                  <View style={styles.continueWatchingBadge}>
-                    <Play size={16} color="#ffffff" fill="#ffffff" />
-                    <ThemedText style={styles.continueWatchingText}>继续观看</ThemedText>
-                  </View>
-                )}
-              </View>
+              <View pointerEvents="none" style={styles.focusRing} />
             )}
-
-            {/* 进度条 */}
-            {isContinueWatching && (
-              <View style={styles.progressContainer}>
-                <View style={[styles.progressBar, { width: `${(progress || 0) * 100}%` }]} />
-              </View>
-            )}
-
-            {rate && (
-              <View style={styles.ratingContainer}>
-                <Star size={12} color="#FFD700" fill="#FFD700" />
-                <ThemedText style={styles.ratingText}>{rate}</ThemedText>
-              </View>
-            )}
-            {year && (
-              <View style={styles.yearBadge}>
-                <Text style={styles.badgeText}>{year}</Text>
-              </View>
-            )}
-            {sourceName && (
-              <View style={styles.sourceNameBadge}>
-                <Text style={styles.badgeText}>{sourceName}</Text>
-              </View>
-            )}
-          </View>
+          </Animated.View>
           <View style={styles.infoContainer}>
-            <ThemedText numberOfLines={1}>{title}</ThemedText>
-            {isContinueWatching && (
-              <View style={styles.infoRow}>
-                <ThemedText style={styles.continueLabel}>
-                  第{episodeIndex}集 已观看 {Math.round((progress || 0) * 100)}%
-                </ThemedText>
-              </View>
-            )}
+            <ThemedText style={styles.title} numberOfLines={1}>
+              {title}
+            </ThemedText>
+            <View style={styles.infoRow}>
+              <ThemedText
+                style={[styles.metaText, isFocused && styles.metaTextFocused]}
+                numberOfLines={1}
+              >
+                {metaText}
+              </ThemedText>
+              {rate ? (
+                <View style={styles.ratingContainer}>
+                  <Star size={14} color="#FFD700" fill="#FFD700" />
+                  <ThemedText style={styles.ratingText}>{rate}</ThemedText>
+                </View>
+              ) : null}
+            </View>
           </View>
         </Pressable>
       </Animated.View>
@@ -222,142 +248,109 @@ VideoCard.displayName = "VideoCard";
 
 export default VideoCard;
 
-const CARD_WIDTH = 160;
-const CARD_HEIGHT = 240;
-
-const styles = StyleSheet.create({
-  wrapper: {
-    marginHorizontal: 8,
-  },
-  pressable: {
-    width: CARD_WIDTH + 20,
-    height: CARD_HEIGHT + 60,
-    justifyContent: 'center',
-    alignItems: "center",
-    overflow: "visible",
-  },
-  card: {
-    marginTop: 10,
-    width: CARD_WIDTH,
-    height: CARD_HEIGHT,
-    borderRadius: 8,
-    backgroundColor: "#222",
-    overflow: "hidden",
-  },
-  poster: {
-    width: "100%",
-    height: "100%",
-  },
-  overlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: "rgba(0,0,0,0.3)",
-    borderColor: Colors.dark.primary,
-    borderWidth: 2,
-    borderRadius: 8,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  buttonRow: {
-    position: "absolute",
-    top: 8,
-    left: 8,
-    flexDirection: "row",
-    gap: 8,
-  },
-  iconButton: {
-    padding: 4,
-  },
-  favButton: {
-    position: "absolute",
-    top: 8,
-    left: 8,
-  },
-  ratingContainer: {
-    position: "absolute",
-    top: 8,
-    right: 8,
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "rgba(0, 0, 0, 0.7)",
-    borderRadius: 6,
-    paddingHorizontal: 6,
-    paddingVertical: 3,
-  },
-  ratingText: {
-    color: "#FFD700",
-    fontSize: 12,
-    fontWeight: "bold",
-    marginLeft: 4,
-  },
-  infoContainer: {
-    width: CARD_WIDTH,
-    marginTop: 8,
-    alignItems: "flex-start",
-    marginBottom: 16,
-    paddingHorizontal: 4,
-  },
-  infoRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    width: "100%",
-  },
-  title: {
-    color: "white",
-    fontSize: 16,
-    fontWeight: "bold",
-    textAlign: "center",
-  },
-  yearBadge: {
-    position: "absolute",
-    top: 8,
-    right: 8,
-    backgroundColor: "rgba(0, 0, 0, 0.7)",
-    borderRadius: 6,
-    paddingHorizontal: 6,
-    paddingVertical: 3,
-  },
-  sourceNameBadge: {
-    position: "absolute",
-    top: 8,
-    left: 8,
-    backgroundColor: "rgba(0, 0, 0, 0.7)",
-    borderRadius: 6,
-    paddingHorizontal: 6,
-    paddingVertical: 3,
-  },
-  badgeText: {
-    color: "white",
-    fontSize: 12,
-    fontWeight: "bold",
-  },
-  progressContainer: {
-    position: "absolute",
-    bottom: 0,
-    left: 0,
-    right: 0,
-    height: 4,
-    backgroundColor: "rgba(0, 0, 0, 0.8)",
-  },
-  progressBar: {
-    height: 4,
-    backgroundColor: Colors.dark.primary,
-  },
-  continueWatchingBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: Colors.dark.primary,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 5,
-  },
-  continueWatchingText: {
-    color: "white",
-    marginLeft: 5,
-    fontSize: 12,
-    fontWeight: "bold",
-  },
-  continueLabel: {
-    color: Colors.dark.primary,
-    fontSize: 12,
-  },
-});
+const createStyles = (cardWidth: number, cardHeight: number) =>
+  StyleSheet.create({
+    wrapper: {
+      width: cardWidth,
+    },
+    pressable: {
+      width: cardWidth,
+      alignSelf: "flex-start",
+    },
+    posterViewport: {
+      width: cardWidth,
+      height: cardHeight,
+      borderRadius: 8,
+    },
+    card: {
+      width: cardWidth,
+      height: cardHeight,
+      borderRadius: 8,
+      backgroundColor: "#222",
+      borderWidth: 2,
+      borderColor: "transparent",
+      overflow: "hidden",
+    },
+    cardFocused: {
+      borderColor: "#FFFFFF",
+    },
+    focusRing: {
+      position: "absolute",
+      top: -4,
+      left: -4,
+      right: -4,
+      bottom: -4,
+      borderRadius: 12,
+      borderWidth: 2,
+      borderColor: Colors.dark.primary,
+    },
+    poster: {
+      width: "100%",
+      height: "100%",
+    },
+    badgeContainer: {
+      position: "absolute",
+      top: 8,
+      right: 8,
+      maxWidth: "65%",
+      backgroundColor: "rgba(0, 0, 0, 0.78)",
+      borderRadius: 4,
+      paddingHorizontal: 6,
+      paddingVertical: 3,
+    },
+    badgeText: {
+      color: "white",
+      fontSize: 13,
+      fontWeight: "600",
+    },
+    progressContainer: {
+      position: "absolute",
+      bottom: 0,
+      left: 0,
+      right: 0,
+      height: 4,
+      backgroundColor: "rgba(0, 0, 0, 0.6)",
+    },
+    progressBar: {
+      height: 4,
+      backgroundColor: Colors.dark.primary,
+    },
+    infoContainer: {
+      width: cardWidth,
+      marginTop: 8,
+      alignItems: "stretch",
+    },
+    title: {
+      color: "#FFFFFF",
+      fontSize: 22,
+      lineHeight: 28,
+      fontWeight: "600",
+    },
+    infoRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      minHeight: 22,
+      marginTop: 4,
+    },
+    metaText: {
+      flexShrink: 1,
+      color: "#A1A1A6",
+      fontSize: 16,
+      lineHeight: 22,
+    },
+    metaTextFocused: {
+      color: "#FFFFFF",
+    },
+    ratingContainer: {
+      flexDirection: "row",
+      alignItems: "center",
+      marginLeft: 8,
+    },
+    ratingText: {
+      color: "#FFD700",
+      fontSize: 16,
+      fontWeight: "600",
+      marginLeft: 4,
+    },
+  });

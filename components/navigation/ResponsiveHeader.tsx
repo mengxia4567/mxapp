@@ -1,10 +1,11 @@
 import React from 'react';
 import { View, StyleSheet, TouchableOpacity, StatusBar, Platform } from 'react-native';
-import { useRouter } from 'expo-router';
+import { usePathname, useRouter } from 'expo-router';
 import { ArrowLeft } from 'lucide-react-native';
 import { ThemedText } from '@/components/ThemedText';
 import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import { DeviceUtils } from '@/utils/DeviceUtils';
+import { navigateTopLevel } from '@/utils/topLevelNav';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 interface ResponsiveHeaderProps {
@@ -24,6 +25,7 @@ const ResponsiveHeader: React.FC<ResponsiveHeaderProps> = ({
   hidden = false,
 }) => {
   const router = useRouter();
+  const pathname = usePathname();
   const { deviceType, spacing } = useResponsiveLayout();
   const insets = useSafeAreaInsets();
   
@@ -35,9 +37,13 @@ const ResponsiveHeader: React.FC<ResponsiveHeaderProps> = ({
   const handleBackPress = () => {
     if (onBackPress) {
       onBackPress();
-    } else if (router.canGoBack()) {
-      router.back();
+      return;
     }
+    if (router.canGoBack()) {
+      router.back();
+      return;
+    }
+    navigateTopLevel(router, '/', pathname);
   };
 
   const dynamicStyles = createStyles(spacing, deviceType, insets);
