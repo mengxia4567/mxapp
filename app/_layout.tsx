@@ -14,8 +14,6 @@ import useAuthStore from "@/stores/authStore";
 import { useUpdateStore, initUpdateStore } from "@/stores/updateStore";
 import { UpdateModal } from "@/components/UpdateModal";
 import PhotoWallSplash from "@/components/PhotoWallSplash";
-import MiniPlayer from "@/components/music/MiniPlayer";
-import FullPlayer from "@/components/music/FullPlayer";
 import { UPDATE_CONFIG } from "@/constants/UpdateConfig";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import Logger from '@/utils/Logger';
@@ -114,13 +112,8 @@ export default function RootLayout() {
             <Stack.Screen name="live" options={{ headerShown: false }} />
             <Stack.Screen name="settings" options={{ headerShown: false }} />
             <Stack.Screen name="favorites" options={{ headerShown: false }} />
-            <Stack.Screen name="music/index" options={{ headerShown: false }} />
-            <Stack.Screen name="music/playlist" options={{ headerShown: false }} />
             <Stack.Screen name="+not-found" />
           </Stack>
-          {/* 全局音乐层：迷你播放条 + 全屏播放器（跨页面常驻；由 musicStore 控制显隐） */}
-          <MiniPlayer variant="tv" />
-          <FullPlayer />
         </View>
         <Toast />
         <LoginModal />

@@ -81,4 +81,14 @@ describe('liveChannels 频道分组', () => {
     expect(entry.name).toBe('测试台');
     expect(entry.sources).toHaveLength(1);
   });
+
+  it('同一频道主备 URL 相同时只保留一个源', () => {
+    const sameUrl = parseM3U(
+      '#EXTM3U\n#EXTINF:-1 group-title="央视",CCTV-1\nhttps://live/livep/p/playlist.m3u8?url=abc&t=1\n#EXTINF:-1 group-title="央视",CCTV-1·备\nhttps://live/livep/p/playlist.m3u8?url=abc&t=1\n'
+    );
+    const { groups } = groupLiveChannels(sameUrl);
+    const entry = groups['央视'].find((e) => e.name === 'CCTV-1')!;
+    expect(entry.sources).toHaveLength(1);
+    expect(entry.sources[0].url).toContain('url=abc');
+  });
 });

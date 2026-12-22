@@ -36,10 +36,12 @@ export const probeStream = async (
   url: string,
   signal?: AbortSignal,
   path: "auto" | "direct" | "proxy" = "auto",
+  options?: { resolutionOnly?: boolean },
 ): Promise<StreamProbe> => {
   const empty: StreamProbe = { resolution: null, speedKb: 0, ttfbMs: 0 };
   if (!url || !url.toLowerCase().includes(".m3u8")) return empty;
-  const cacheKey = `${path}|${url}`;
+  const resolutionOnly = !!options?.resolutionOnly;
+  const cacheKey = `${path}|${url}${resolutionOnly ? "|res" : ""}`;
   const cached = probeCache[cacheKey];
   if (cached && Date.now() - cached.timestamp < CACHE_DURATION) return cached.probe;
 
@@ -54,7 +56,7 @@ export const probeStream = async (
   try {
     const t0 = Date.now();
     const res = await fetch(probeUrl, { signal });
-    if (!res.ok) return (probeCache[url] = { probe, timestamp: Date.now() }).probe;
+    if (!res.ok) return (probeCache[cacheKey] = { probe, timestamp: Date.now() }).probe;
     probe.ttfbMs = Date.now() - t0;
     const playlist = await res.text();
 
@@ -73,20 +75,22 @@ export const probeStream = async (
     }
     if (best) {
       probe.resolution = best.h ? `${best.h}p` : null;
-      const variantUrl = absolute(probeUrl, best.uri);
-      const vres = await fetch(variantUrl, { signal });
-      if (vres.ok) {
-        const media = await vres.text();
-        const segs = media
-          .split("\n")
-          .map((l) => l.trim())
-          .filter((l) => l && !l.startsWith("#"));
-        if (segs.length) {
-          const segUrl = absolute(variantUrl, segs[0]);
-          probe.speedKb = await measureSpeed(segUrl, signal);
+      if (!resolutionOnly) {
+        const variantUrl = absolute(probeUrl, best.uri);
+        const vres = await fetch(variantUrl, { signal });
+        if (vres.ok) {
+          const media = await vres.text();
+          const segs = media
+            .split("\n")
+            .map((l) => l.trim())
+            .filter((l) => l && !l.startsWith("#"));
+          if (segs.length) {
+            const segUrl = absolute(variantUrl, segs[0]);
+            probe.speedKb = await measureSpeed(segUrl, signal);
+          }
         }
       }
-    } else {
+    } else if (!resolutionOnly) {
       // 直接是媒体列表
       const segs = lines.map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
       if (segs.length) {

@@ -6,6 +6,7 @@ import { getSourcePrefsSync, primeSourcePrefs } from "@/services/sourcePrefs";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { FavoriteManager } from "@/services/storage";
 import Logger from "@/utils/Logger";
+import { matchSearchResultsByTitle } from "@/utils/normalizeTitle";
 
 const logger = Logger.withTag("DetailStore");
 
@@ -140,14 +141,19 @@ const useDetailStore = create<DetailState>((set, get) => ({
         };
       });
 
-      // 2) 后台补清晰度（只做展示）：不再测速、不再自动选路 —— 线路由用户在播放页手动切换。
-      const enriched = await Promise.all(
-        results.map(async (searchResult) => {
+      // 2) 后台补清晰度（只做展示）：只解析播放列表，不再下载分片测速；并发 4 路，避免 20+ 源同时抢带宽。
+      const enriched: SearchResultWithResolution[] = new Array(results.length);
+      let probeIndex = 0;
+      const probeWorker = async () => {
+        while (probeIndex < results.length) {
+          const i = probeIndex++;
+          const searchResult = results[i];
           let resolution: string | null = null;
           try {
             if (searchResult.episodes && searchResult.episodes.length > 0) {
-              // 只探测清晰度用于展示；不再自动测速选路（线路由用户在播放页手动切换）
-              const probe = await probeStream(searchResult.episodes[0], signal, "proxy");
+              const probe = await probeStream(searchResult.episodes[0], signal, "proxy", {
+                resolutionOnly: true,
+              });
               resolution = probe.resolution;
             }
           } catch (e) {
@@ -155,8 +161,11 @@ const useDetailStore = create<DetailState>((set, get) => ({
               logger.info(`Failed to probe ${searchResult.source_name}`, e);
             }
           }
-          return { ...searchResult, resolution };
-        }),
+          enriched[i] = { ...searchResult, resolution };
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(4, results.length) }, () => probeWorker()),
       );
 
       if (signal.aborted) return;
@@ -174,52 +183,67 @@ const useDetailStore = create<DetailState>((set, get) => ({
     };
 
     try {
-      // Optimization for favorite navigation
-      if (preferredSource && id) {
+      const preferred =
+        preferredSource && preferredSource !== "douban" ? preferredSource : undefined;
+      const canUsePreferredFastPath = !!(preferred && id);
+
+      const applyMatched = async (matched: SearchResult[], merge = false): Promise<boolean> => {
+        if (matched.length === 0) return false;
+        const filtered = videoSource.enabledAll
+          ? matched
+          : matched.filter((r) => videoSource.sources[r.source]);
+        if (filtered.length === 0) {
+          logger.error(`[ERROR] All matched sources are disabled in settings for "${q}"`);
+          set({
+            error: "没有可用的视频源，请检查设置或联系管理员",
+            loading: false,
+          });
+          return false;
+        }
+        await processAndSetResults(filtered, merge);
+        set({ loading: false });
+        return true;
+      };
+
+      if (canUsePreferredFastPath) {
+        // 快路径：优先查用户点击的那个源（/api/search/one）；失败再用全源搜索 + 标题归一化兜底。
         let preferredResult: SearchResult[] = [];
         let preferredSearchError: any = null;
 
         try {
-          const response = await api.searchVideo(q, preferredSource, signal);
-          preferredResult = response.results;
+          const response = await api.searchVideo(q, preferred!, signal);
+          preferredResult = response.results || [];
         } catch (error) {
           preferredSearchError = error;
-          logger.error(`[ERROR] API searchVideo (preferred) FAILED - source: ${preferredSource}, error:`, error);
+          logger.error(`[ERROR] API searchVideo (preferred) FAILED - source: ${preferred}, error:`, error);
         }
 
         if (signal.aborted) return;
 
-        // 检查preferred source结果
         if (preferredResult.length > 0) {
           logger.info(
-            `[SUCCESS] Preferred source "${preferredSource}" found ${preferredResult.length} results for "${q}"`,
+            `[SUCCESS] Preferred source "${preferred}" found ${preferredResult.length} results for "${q}"`,
           );
-          await processAndSetResults(preferredResult, false);
-          set({ loading: false });
+          const matchedPreferred = matchSearchResultsByTitle(preferredResult, q, preferred);
+          await applyMatched(matchedPreferred.length > 0 ? matchedPreferred : preferredResult, false);
         } else {
-          // 降级策略：preferred source失败时立即尝试所有源
           if (preferredSearchError) {
             logger.warn(
-              `[FALLBACK] Preferred source "${preferredSource}" failed with error, trying all sources immediately`,
+              `[FALLBACK] Preferred source "${preferred}" failed with error, trying all sources immediately`,
             );
           } else {
             logger.warn(
-              `[FALLBACK] Preferred source "${preferredSource}" returned 0 results for "${q}", trying all sources immediately`,
+              `[FALLBACK] Preferred source "${preferred}" returned 0 results for "${q}", trying all sources immediately`,
             );
           }
 
-          // 立即尝试所有源，不再依赖后台搜索
-
           try {
-            const { results: allResults } = await api.searchVideos(q);
-
-            const filteredResults = allResults.filter((item) => item.title === q);
-            logger.info(`[FALLBACK] Filtered results: ${filteredResults.length} matches for "${q}"`);
-
-            if (filteredResults.length > 0) {
-              logger.info(`[SUCCESS] FALLBACK search found results, proceeding with ${filteredResults[0].source_name}`);
-              await processAndSetResults(filteredResults, false);
-              set({ loading: false });
+            const { results: allResults } = await api.searchVideos(q, { matchTitle: q });
+            if (signal.aborted) return;
+            const matched = matchSearchResultsByTitle(allResults, q, preferred);
+            logger.info(`[FALLBACK] Normalized matches: ${matched.length} for "${q}"`);
+            if (matched.length > 0) {
+              await applyMatched(matched, false);
             } else {
               logger.error(`[ERROR] FALLBACK search found no matching results for "${q}"`);
               set({
@@ -236,81 +260,40 @@ const useDetailStore = create<DetailState>((set, get) => ({
           }
         }
 
-        // 后台搜索（如果preferred source成功的话）
+        // 后台补齐其它源（不阻塞首屏）；同样走归一化标题匹配。
         if (preferredResult.length > 0) {
           try {
-            const { results: allResults } = await api.searchVideos(q);
-
+            const { results: allResults } = await api.searchVideos(q, { matchTitle: q });
             if (signal.aborted) return;
-            await processAndSetResults(
-              allResults.filter((item) => item.title === q),
-              true,
-            );
+            const matched = matchSearchResultsByTitle(allResults, q, preferred);
+            if (matched.length > 0) {
+              await applyMatched(matched, true);
+            }
           } catch (backgroundError) {
             logger.warn(`[WARN] Background search failed, but preferred source already succeeded:`, backgroundError);
           }
         }
       } else {
-        // Standard navigation: fetch resources, then fetch details one by one
-
+        // 首页/豆瓣/无源上下文：一次全源搜索 + 归一化标题匹配（不再对 22 个源逐个 /api/search/one）。
         try {
-          const allResources = await api.getResources(signal);
-
-          const enabledResources = videoSource.enabledAll
-            ? allResources
-            : allResources.filter((r) => videoSource.sources[r.key]);
-
-          if (enabledResources.length === 0) {
-            logger.error(`[ERROR] No enabled resources available for search`);
-            set({
-              error: "没有可用的视频源，请检查设置或联系管理员",
-              loading: false,
-            });
-            return;
-          }
-
-          let firstResultFound = false;
-          let totalResults = 0;
-          const searchPromises = enabledResources.map(async (resource) => {
-            try {
-              const { results } = await api.searchVideo(q, resource.key, signal);
-
-              if (results.length > 0) {
-                totalResults += results.length;
-                logger.info(`[SUCCESS] Source "${resource.name}" found ${results.length} results for "${q}"`);
-                await processAndSetResults(results, true);
-                if (!firstResultFound) {
-                  set({ loading: false }); // Stop loading indicator on first result
-                  firstResultFound = true;
-                  logger.info(`[SUCCESS] First result found from "${resource.name}", stopping loading indicator`);
-                }
-              } else {
-                logger.warn(`[WARN] Source "${resource.name}" returned 0 results for "${q}"`);
-              }
-            } catch (error) {
-              logger.error(`[ERROR] Failed to fetch from ${resource.name}:`, error);
-            }
-          });
-
-          await Promise.all(searchPromises);
-
-          // 检查是否找到任何结果
-          if (totalResults === 0) {
-            logger.error(`[ERROR] All sources returned 0 results for "${q}"`);
+          const { results: allResults } = await api.searchVideos(q, { matchTitle: q });
+          if (signal.aborted) return;
+          const matched = matchSearchResultsByTitle(allResults, q, preferredSource);
+          logger.info(`[SEARCH] Normalized matches: ${matched.length} for "${q}"`);
+          if (matched.length > 0) {
+            await applyMatched(matched, false);
+          } else {
             set({
               error: `未找到 "${q}" 的播放源，请尝试其他关键词或稍后重试`,
               loading: false,
             });
-          } else {
-            logger.info(`[SUCCESS] Standard search completed, total results: ${totalResults}`);
           }
-        } catch (resourceError) {
-          logger.error(`[ERROR] Failed to get resources:`, resourceError);
+        } catch (searchError) {
+          logger.error(`[ERROR] All-source search failed:`, searchError);
           set({
-            error: `获取视频源失败：${resourceError instanceof Error ? resourceError.message : "网络错误，请稍后重试"}`,
+            error: `搜索失败：${searchError instanceof Error ? searchError.message : "网络错误，请稍后重试"}`,
             loading: false,
           });
-          return;
         }
       }
 

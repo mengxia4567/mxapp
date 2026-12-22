@@ -2,9 +2,8 @@ import React, { useState } from 'react';
 import { View, StyleSheet, TouchableOpacity, Text, ScrollView } from 'react-native';
 import { useRouter, usePathname } from 'expo-router';
 import { navigateTopLevel } from '@/utils/topLevelNav';
-import { Home, Search, Heart, Settings, Tv, Menu, X, Music } from 'lucide-react-native';
+import { Home, Search, Heart, Settings, Tv, Menu, X } from 'lucide-react-native';
 import { Colors } from '@/constants/Colors';
-import MiniPlayer from '@/components/music/MiniPlayer';
 import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import { DeviceUtils } from '@/utils/DeviceUtils';
 import { ThemedText } from '@/components/ThemedText';
@@ -21,7 +20,6 @@ const sidebarItems: SidebarItem[] = [
   { key: 'home', label: '首页', icon: Home, route: '/', section: 'main' },
   { key: 'search', label: '搜索', icon: Search, route: '/search', section: 'main' },
   { key: 'live', label: '直播', icon: Tv, route: '/live', section: 'main' },
-  { key: 'music', label: '音乐', icon: Music, route: '/music', section: 'main' },
   { key: 'favorites', label: '收藏', icon: Heart, route: '/favorites', section: 'user' },
   { key: 'settings', label: '设置', icon: Settings, route: '/settings', section: 'user' },
 ];
@@ -152,7 +150,6 @@ const TabletSidebarNavigator: React.FC<TabletSidebarNavigatorProps> = ({
       {/* 主内容区域 */}
       <View style={dynamicStyles.content}>
         <View style={{ flex: 1 }}>{children}</View>
-        {!hideChrome && <MiniPlayer variant="docked" />}
       </View>
     </View>
   );

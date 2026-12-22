@@ -2,9 +2,8 @@ import React from 'react';
 import { View, StyleSheet, TouchableOpacity, Text, Platform } from 'react-native';
 import { useRouter, usePathname } from 'expo-router';
 import { navigateTopLevel } from '@/utils/topLevelNav';
-import { Home, Search, Heart, Settings, Tv, Music } from 'lucide-react-native';
+import { Home, Search, Heart, Settings, Tv } from 'lucide-react-native';
 import { Colors } from '@/constants/Colors';
-import MiniPlayer from '@/components/music/MiniPlayer';
 import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import { DeviceUtils } from '@/utils/DeviceUtils';
 
@@ -19,7 +18,6 @@ const tabs: TabItem[] = [
   { key: 'home', label: '首页', icon: Home, route: '/' },
   { key: 'search', label: '搜索', icon: Search, route: '/search' },
   { key: 'live', label: '直播', icon: Tv, route: '/live' },
-  { key: 'music', label: '音乐', icon: Music, route: '/music' },
   { key: 'favorites', label: '收藏', icon: Heart, route: '/favorites' },
   { key: 'settings', label: '设置', icon: Settings, route: '/settings' },
 ];
@@ -58,9 +56,6 @@ const MobileTabContainer: React.FC<MobileTabContainerProps> = ({ children, hideC
         {children}
       </View>
       
-      {/* 音乐迷你播放条：紧贴底部导航栏上方（占布局空间，不遮挡内容） */}
-      {!hideChrome && <MiniPlayer variant="docked" />}
-
       {/* 底部导航栏 */}
       <View style={[dynamicStyles.tabBar, hideChrome && { display: 'none' }]}>
         {filteredTabs.map((tab) => {

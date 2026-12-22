@@ -668,8 +668,13 @@ export class API {
     return response.json();
   }
 
-  async searchVideos(query: string): Promise<{ results: SearchResult[] }> {
-    const url = `/api/search?q=${encodeURIComponent(query)}`;
+  async searchVideos(
+    query: string,
+    options?: { matchTitle?: string },
+  ): Promise<{ results: SearchResult[] }> {
+    const params = new URLSearchParams({ q: query });
+    if (options?.matchTitle) params.set('matchTitle', options.matchTitle);
+    const url = `/api/search?${params.toString()}`;
     // 全源搜索由服务端逐个源查，耗时远高于普通接口
     const response = await this._fetch(url, { timeoutMs: 45000 });
     return response.json();
@@ -679,7 +684,8 @@ export class API {
     const url = `/api/search/one?q=${encodeURIComponent(query)}&resourceId=${encodeURIComponent(resourceId)}`;
     const response = await this._fetch(url, { signal });
     const { results } = await response.json();
-    return { results: results.filter((item: any) => item.title === query )};
+    // 服务端 /api/search/one 已按精确标题过滤；客户端不再二次过滤，避免标题格式差异被误删。
+    return { results };
   }
 
   async getResources(signal?: AbortSignal): Promise<ApiSite[]> {

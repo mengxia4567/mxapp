@@ -15,7 +15,6 @@ import {
 } from "react-native";
 import LivePlayer, { LivePlayerHandle } from "@/components/LivePlayer";
 import LiveTouchControls from "@/components/LiveTouchControls";
-import { useMusicStore } from "@/stores/musicStore";
 import { getPlayableUrl } from "@/services/m3u";
 import { getLivePathSync, liveOriginOf, primeLivePathPrefs, setLivePath } from "@/services/livePath";
 import { fetchAndParseM3u } from "@/services/m3uFetch";
@@ -127,20 +126,15 @@ export default function LiveScreen() {
       : getPlayableUrl(currentSource.url)
     : null;
 
-  // 直播与音乐互斥：只在本页聚焦、且音乐未在播放时才允许直播出声；
-  // 进入本页时若音乐正在播则主动暂停音乐（刚点的直播优先出声，避免两个音源叠加）
-  const musicIsPlaying = useMusicStore((s) => s.isPlaying);
+  // 只在本页聚焦时允许直播播放/出声
   const [isFocused, setIsFocused] = useState(true);
   useFocusEffect(
     useCallback(() => {
       setIsFocused(true);
-      if (useMusicStore.getState().isPlaying) {
-        void useMusicStore.getState().toggle();
-      }
       return () => setIsFocused(false);
     }, []),
   );
-  const liveShouldPlay = isFocused && !musicIsPlaying;
+  const liveShouldPlay = isFocused;
 
   useEffect(() => {
     primeLivePathPrefs().catch(() => undefined);

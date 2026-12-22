@@ -4,6 +4,17 @@ import { api, getStoredAuthToken } from "@/services/api";
 import { parseM3U, Channel } from "@/services/m3u";
 
 const logger = Logger.withTag("M3UFetch");
+const M3U_FETCH_TIMEOUT_MS = 10000;
+
+async function fetchWithTimeout(url: string, headers: Record<string, string>): Promise<Response> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), M3U_FETCH_TIMEOUT_MS);
+  try {
+    return await fetch(url, { headers, signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 /** 取 URL 的 origin（协议+主机+端口），解析失败返回空串 */
 function originOf(u: string): string {
@@ -31,12 +42,12 @@ export async function buildAuthHeaders(m3uUrl: string): Promise<Record<string, s
 
 export const fetchAndParseM3u = async (m3uUrl: string): Promise<Channel[]> => {
   try {
-    let response = await fetch(m3uUrl, { headers: await buildAuthHeaders(m3uUrl) });
+    let response = await fetchWithTimeout(m3uUrl, await buildAuthHeaders(m3uUrl));
     if (response.status === 401) {
       // 令牌过期：走统一会话自愈（续期 / 静默重登），成功后重试一次
       const recovered = await api.triggerAuthRecovery().catch(() => false);
       if (recovered) {
-        response = await fetch(m3uUrl, { headers: await buildAuthHeaders(m3uUrl) });
+        response = await fetchWithTimeout(m3uUrl, await buildAuthHeaders(m3uUrl));
       }
     }
     if (!response.ok) {

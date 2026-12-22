@@ -69,6 +69,11 @@ export function groupLiveChannels(channels: Channel[]): GroupedLiveChannels {
       groups[group].push(entry);
     }
 
+    // 同一 URL 的主/备不再重复登记（坏主机替换后会出现主备同 URL），避免自动回退空转。
+    if (entry.sources.some((s) => s.url === channel.url)) {
+      continue;
+    }
+
     // 主源优先占位：非备源且当前还没有主源时，插到最前
     if (!isBackupChannel(channel) && entry.sources.length > 0 && isBackupChannel(entry.sources[0])) {
       entry.sources.unshift(channel);
