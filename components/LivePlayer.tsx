@@ -1,7 +1,7 @@
 import React, { forwardRef, useImperativeHandle, useRef, useState, useEffect } from "react";
 import { View, StyleSheet, Text, ActivityIndicator, Pressable, Platform } from "react-native";
 import { Video, ResizeMode, AVPlaybackStatus, VideoFullscreenUpdate } from "expo-av";
-import { Maximize } from "lucide-react-native";
+import { Maximize, Minimize } from "lucide-react-native";
 import { useKeepAwake } from "expo-keep-awake";
 import { lockForFullscreen, unlockAfterFullscreen } from "@/utils/fullscreenOrientation";
 import type { NaturalSize } from "@/utils/fullscreenPolicy";
@@ -165,8 +165,17 @@ const LivePlayer = forwardRef<LivePlayerHandle, LivePlayerProps>(function LivePl
       <View style={styles.container}>
         <Text style={styles.messageText}>加载失败</Text>
         {Platform.isTV ? (
-          <Pressable style={styles.retryBtn} onPress={() => setAttempt((n) => n + 1)} focusable hasTVPreferredFocus>
-            <Text style={styles.retryText}>重试</Text>
+          <Pressable
+            style={({ focused }) => [styles.retryBtn, focused && styles.retryBtnFocused]}
+            onPress={() => setAttempt((n) => n + 1)}
+            focusable
+            hasTVPreferredFocus
+            accessibilityRole="button"
+            accessibilityLabel="重试"
+          >
+            {({ focused }) => (
+              <Text style={[styles.retryText, focused && styles.retryTextFocused]}>重试</Text>
+            )}
           </Pressable>
         ) : null}
       </View>
@@ -220,13 +229,15 @@ const LivePlayer = forwardRef<LivePlayerHandle, LivePlayerProps>(function LivePl
       {/* 全屏入口：电视用遥控器聚焦后确认；手机/平板由触控控制条提供 */}
       {!hideFullscreenButton && (
         <Pressable
-          style={styles.fullscreenBtn}
+          style={({ focused }) => [styles.fullscreenBtn, focused && styles.fullscreenBtnFocused]}
           onPress={() => void toggleFullscreen()}
           focusable
           {...(Platform.isTV ? { hasTVPreferredFocus: false } : {})}
-          accessibilityLabel="全屏"
+          accessibilityRole="button"
+          accessibilityLabel={isFullscreen ? "退出全屏" : "全屏"}
+          accessibilityState={{ expanded: isFullscreen }}
         >
-          <Maximize size={22} color="#fff" />
+          {isFullscreen ? <Minimize size={22} color="#fff" /> : <Maximize size={22} color="#fff" />}
         </Pressable>
       )}
     </View>
@@ -265,13 +276,21 @@ const styles = StyleSheet.create({
   },
   retryBtn: {
     marginTop: 16,
-    minWidth: 120,
-    paddingVertical: 10,
+    minWidth: 140,
+    paddingVertical: 12,
+    paddingHorizontal: 24,
     borderRadius: 8,
+    borderWidth: 3,
+    borderColor: "rgba(255,255,255,0.35)",
     alignItems: "center",
     backgroundColor: "#00bb5e",
   },
-  retryText: { color: "#fff", fontSize: 16, fontWeight: "600" },
+  retryBtnFocused: {
+    backgroundColor: "#fff",
+    borderColor: "#00bb5e",
+  },
+  retryText: { color: "#fff", fontSize: 16, fontWeight: "700" },
+  retryTextFocused: { color: "#04130b" },
   fullscreenBtn: {
     position: "absolute",
     right: 16,
@@ -279,9 +298,15 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 22,
+    borderWidth: 2,
+    borderColor: "transparent",
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: "rgba(0,0,0,0.55)",
+  },
+  fullscreenBtnFocused: {
+    borderColor: "#fff",
+    backgroundColor: "rgba(0,0,0,0.82)",
   },
   loadingOverlay: {
     ...StyleSheet.absoluteFillObject,

@@ -217,28 +217,35 @@ export default function DetailScreen() {
     setVisibleEpisodeCount(EPISODE_PAGE_SIZE);
   }, [detail?.source, detail?.id]);
 
+  // 只依赖详情标识与集数：后台清晰度回填替换 detail 对象时不重复读取播放记录。
+  const detailSource = detail?.source;
+  const detailId = detail?.id;
+  const detailTitle = detail?.title;
+  const detailYear = detail?.year;
+  const detailSourceName = detail?.source_name;
+  const detailEpisodeCount = detail?.episodes?.length ?? 0;
+
   useFocusEffect(
     useCallback(() => {
       let cancelled = false;
-      const episodeCount = detail?.episodes?.length ?? 0;
-      if (!detail || episodeCount === 0) {
+      if (!detailSource || detailEpisodeCount === 0) {
         setResumePlayback(null);
         return undefined;
       }
 
       const target = {
-        source: detail.source,
-        id: detail.id,
-        title: detail.title,
-        year: detail.year,
-        sourceName: detail.source_name,
+        source: detailSource,
+        id: detailId,
+        title: detailTitle,
+        year: detailYear,
+        sourceName: detailSourceName,
       };
 
       PlayRecordManager.getAll()
         .then((records) => {
           if (cancelled) return;
           const match = findBestResumeRecord(records, target);
-          setResumePlayback(resolveResumePlayback(match, episodeCount));
+          setResumePlayback(resolveResumePlayback(match, detailEpisodeCount));
         })
         .catch(() => {
           if (!cancelled) setResumePlayback(null);
@@ -247,7 +254,7 @@ export default function DetailScreen() {
       return () => {
         cancelled = true;
       };
-    }, [detail]),
+    }, [detailId, detailEpisodeCount, detailSource, detailSourceName, detailTitle, detailYear]),
   );
 
   const handleBack = useCallback(() => {

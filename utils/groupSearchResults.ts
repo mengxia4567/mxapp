@@ -234,7 +234,11 @@ const fallbackTypeLabel = (mediaType: MediaType): string => {
   return "";
 };
 
-const buildGroup = (entries: ParsedEntry[]): MediaGroup | null => {
+const buildGroup = (
+  entries: ParsedEntry[],
+  groupKey?: string,
+  yearOverride?: string,
+): MediaGroup | null => {
   if (entries.length === 0) return null;
 
   // One source may return multiple variants of the same title; keep its best entry.
@@ -264,10 +268,10 @@ const buildGroup = (entries: ParsedEntry[]): MediaGroup | null => {
 
   const sources = candidates.map((entry) => entry.result);
   return {
-    key: representative.key,
+    key: groupKey ?? representative.key,
     title: representative.cleanedTitle,
     canonicalTitle: representative.canonicalTitle,
-    year: representative.year,
+    year: yearOverride ?? representative.year,
     mediaType: representative.mediaType,
     typeLabel: representative.typeLabel || fallbackTypeLabel(representative.mediaType),
     season: representative.season,
@@ -280,6 +284,36 @@ const buildGroup = (entries: ParsedEntry[]): MediaGroup | null => {
   };
 };
 
+interface GroupBucket {
+  key: string;
+  titleKey: string;
+  year: string;
+  firstIndex: number;
+  entries: ParsedEntry[];
+}
+
+const titleGroupKeyOf = (entry: ParsedEntry): string =>
+  `${entry.canonicalTitle}|${entry.mediaType}|${entry.season ?? ""}`;
+
+const effectiveEntries = (entries: ParsedEntry[]): ParsedEntry[] => {
+  const real = entries.filter((entry) => !entry.trailer);
+  return real.length > 0 ? real : entries;
+};
+
+const comparePrimaryYearBucket = (a: GroupBucket, b: GroupBucket): number => {
+  const aEntries = effectiveEntries(a.entries);
+  const bEntries = effectiveEntries(b.entries);
+  const sourceDiff =
+    new Set(bEntries.map((entry) => entry.result.source)).size -
+    new Set(aEntries.map((entry) => entry.result.source)).size;
+  if (sourceDiff !== 0) return sourceDiff;
+  const episodeDiff =
+    bEntries.reduce((max, entry) => Math.max(max, entry.episodes), 0) -
+    aEntries.reduce((max, entry) => Math.max(max, entry.episodes), 0);
+  if (episodeDiff !== 0) return episodeDiff;
+  return a.firstIndex - b.firstIndex;
+};
+
 /**
  * Aggregate raw /api/search results into one card per media.
  *
@@ -287,26 +321,59 @@ const buildGroup = (entries: ParsedEntry[]): MediaGroup | null => {
  * - Release decorations are stripped, while 上/下 parts stay in the canonical title.
  * - 第一季 / 第二季 / 庆余年2 become season keys; first-season titles without an
  *   explicit season merge with 第一季.
+ * - Entries missing a year join the primary known-year group of the same title,
+ *   type and season (most sources, then most episodes); if every entry lacks a
+ *   year, a single unknown-year group is kept.
  * - Trailer items are removed whenever the same media has a real title. If no real
  *   title exists at all, trailer-only groups are kept so searches still return data.
  */
 export function groupSearchResults(results: SearchResult[]): MediaGroup[] {
   if (!Array.isArray(results) || results.length === 0) return [];
 
-  const grouped = new Map<string, ParsedEntry[]>();
+  const grouped = new Map<string, GroupBucket>();
   results.forEach((result, index) => {
     const parsed = parseEntry(result as SearchResultWithOptionalResolution, index);
     if (!parsed) return;
     const existing = grouped.get(parsed.key);
     if (existing) {
-      existing.push(parsed);
+      existing.entries.push(parsed);
     } else {
-      grouped.set(parsed.key, [parsed]);
+      grouped.set(parsed.key, {
+        key: parsed.key,
+        titleKey: titleGroupKeyOf(parsed),
+        year: parsed.year,
+        firstIndex: index,
+        entries: [parsed],
+      });
     }
   });
 
+  const knownByTitleKey = new Map<string, GroupBucket[]>();
+  const unknownBuckets: GroupBucket[] = [];
+  grouped.forEach((bucket) => {
+    if (bucket.year) {
+      const list = knownByTitleKey.get(bucket.titleKey);
+      if (list) list.push(bucket);
+      else knownByTitleKey.set(bucket.titleKey, [bucket]);
+    } else {
+      unknownBuckets.push(bucket);
+    }
+  });
+
+  const removedKeys = new Set<string>();
+  unknownBuckets.forEach((unknown) => {
+    const knownBuckets = knownByTitleKey.get(unknown.titleKey);
+    if (!knownBuckets || knownBuckets.length === 0) return;
+    const primary = knownBuckets.slice().sort(comparePrimaryYearBucket)[0];
+    primary.entries.push(...unknown.entries);
+    primary.firstIndex = Math.min(primary.firstIndex, unknown.firstIndex);
+    removedKeys.add(unknown.key);
+  });
+
   const groups = Array.from(grouped.values())
-    .map(buildGroup)
+    .filter((bucket) => !removedKeys.has(bucket.key))
+    .sort((a, b) => a.firstIndex - b.firstIndex)
+    .map((bucket) => buildGroup(bucket.entries, bucket.key, bucket.year))
     .filter((group): group is MediaGroup => group !== null);
 
   const hasRealTitle = groups.some((group) => !group.trailerOnly);

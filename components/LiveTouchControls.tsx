@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { View, Text, StyleSheet, TouchableOpacity, PanResponder } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ChevronUp, ChevronDown, List, Layers, Maximize, Minimize, Proportions } from "lucide-react-native";
 import { useAspectStore } from "@/stores/aspectStore";
 import { ASPECT_LABEL } from "@/utils/aspectMode";
@@ -37,6 +38,7 @@ const HINT_MS = 4500;
 export default function LiveTouchControls(props: Props) {
   const [visible, setVisible] = useState(false);
   const [hint, setHint] = useState(true);
+  const insets = useSafeAreaInsets();
   const aspectMode = useAspectStore((s) => s.mode);
   const cycleAspect = useAspectStore((s) => s.cycle);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -54,6 +56,7 @@ export default function LiveTouchControls(props: Props) {
   }, []);
 
   const showBar = useCallback(() => {
+    setHint(false);
     setVisible(true);
     armAutoHide();
   }, [armAutoHide]);
@@ -105,6 +108,7 @@ export default function LiveTouchControls(props: Props) {
           }
           // 点按：双击 = 全屏；单击 = 呼出/隐藏控制条（延迟判定以区分双击）
           const now = Date.now();
+          setHint(false);
           if (isDoubleTap(lastTapAt.current, now)) {
             lastTapAt.current = null;
             if (tapTimer.current) clearTimeout(tapTimer.current);
@@ -151,14 +155,33 @@ export default function LiveTouchControls(props: Props) {
         </View>
       ) : null}
 
-      {hint ? (
-        <View style={styles.hint} pointerEvents="none">
+      {hint && !visible ? (
+        <View
+          style={[
+            styles.hint,
+            {
+              left: Math.max(insets.left, 16),
+              right: Math.max(insets.right, 16),
+              bottom: Math.max(insets.bottom, 20),
+            },
+          ]}
+          pointerEvents="none"
+        >
           <Text style={styles.hintText}>上下滑切台 · 左右滑切分组 · 长按选频道 · 双击全屏</Text>
         </View>
       ) : null}
 
       {visible ? (
-        <View style={styles.bar}>
+        <View
+          style={[
+            styles.bar,
+            {
+              paddingLeft: Math.max(insets.left, 12),
+              paddingRight: Math.max(insets.right, 12),
+              paddingBottom: Math.max(insets.bottom, 12),
+            },
+          ]}
+        >
           <Text style={styles.barTitle} numberOfLines={1}>
             {props.groupName ? `${props.groupName} · ` : ""}
             {props.channelName ?? ""}
@@ -210,9 +233,7 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    paddingHorizontal: 12,
     paddingTop: 8,
-    paddingBottom: 12,
     backgroundColor: "rgba(0,0,0,0.62)",
   },
   barTitle: {
@@ -249,9 +270,6 @@ const styles = StyleSheet.create({
   retryText: { color: "#fff", fontSize: 16, fontWeight: "600" },
   hint: {
     position: "absolute",
-    left: 16,
-    right: 16,
-    bottom: 20,
     alignItems: "center",
   },
   hintText: {

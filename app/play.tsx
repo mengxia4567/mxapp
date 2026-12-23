@@ -116,17 +116,24 @@ export default function PlayScreen() {
   const videoRef = useRef<Video>(null);
   const router = useRouter();
   useKeepAwake();
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
   // 手机/平板：应用内沉浸式全屏（锁方向 + 隐藏系统栏）；TV 沿用原生全屏
-  const fullscreen = useImmersiveFullscreen();
-  const resizeMode = useVideoFit(fullscreen.naturalSize, fullscreen.isFullscreen);
+  const {
+    isFullscreen: isImmersiveFullscreen,
+    exit: exitImmersiveFullscreen,
+    toggle: toggleImmersiveFullscreen,
+    setNaturalSize: setImmersiveNaturalSize,
+    naturalSize: immersiveNaturalSize,
+  } = useImmersiveFullscreen();
+  const resizeMode = useVideoFit(immersiveNaturalSize, isImmersiveFullscreen);
   /** 视频真实尺寸：全屏时按比例决定横/竖 */
   const naturalSizeRef = useRef<NaturalSize | null>(null);
+  const wasTvModalOpenRef = useRef(false);
 
   /** 点播全屏（expo-av 原生全屏；Android/iOS 均支持） */
   const toggleFullscreen = useCallback(async () => {
     try {
-      if (isFullscreen) {
+      if (isNativeFullscreen) {
         await videoRef.current?.dismissFullscreenPlayer();
       } else {
         await lockForFullscreen(naturalSizeRef.current);
@@ -136,7 +143,7 @@ export default function PlayScreen() {
       // 不支持时恢复方向并静默忽略
       void unlockAfterFullscreen();
     }
-  }, [isFullscreen]);
+  }, [isNativeFullscreen]);
 
   // 响应式布局配置
   const { deviceType } = useResponsiveLayout();
@@ -165,6 +172,10 @@ export default function PlayScreen() {
     isLoading,
     loadFailed,
     showControls,
+    showEpisodeModal,
+    showSourceModal,
+    showSpeedModal,
+    showIntroOutroModal,
     // showNextEpisodeOverlay,
     initialPosition,
     introEndTime,
@@ -173,7 +184,10 @@ export default function PlayScreen() {
     setVideoRef,
     handlePlaybackStatusUpdate,
     setShowControls,
+    setShowEpisodeModal,
     setShowSourceModal,
+    setShowSpeedModal,
+    setShowIntroOutroModal,
     // setShowNextEpisodeOverlay,
     reset,
     retry,
@@ -228,6 +242,58 @@ export default function PlayScreen() {
   // 优化的动态样式 - 使用useMemo避免重复计算
   const dynamicStyles = useMemo(() => createResponsiveStyles(deviceType), [deviceType]);
 
+  const hasOpenPlaybackModal =
+    showEpisodeModal || showSourceModal || showSpeedModal || showIntroOutroModal;
+
+  // 退出播放页时清理原生全屏并恢复方向，避免停留在全屏状态。
+  useEffect(() => {
+    return () => {
+      let dismissPromise: Promise<unknown> | undefined;
+      try {
+        // 清理时必须读取卸载瞬间最新的 Video ref，而不是挂载时的值。
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        dismissPromise = videoRef.current?.dismissFullscreenPlayer();
+      } catch {
+        // 页面已卸载时忽略原生全屏清理失败
+      }
+      if (dismissPromise) {
+        void dismissPromise
+          .catch(() => undefined)
+          .finally(() => {
+            void unlockAfterFullscreen();
+          });
+      } else {
+        void unlockAfterFullscreen();
+      }
+    };
+  }, []);
+
+  // TV 上弹窗打开时收起控制条；弹窗关闭后恢复控制条与首选焦点。
+  useEffect(() => {
+    if (deviceType !== "tv") return;
+
+    if (hasOpenPlaybackModal) {
+      wasTvModalOpenRef.current = true;
+      if (showControls) {
+        setShowControls(false);
+      }
+      return;
+    }
+
+    if (wasTvModalOpenRef.current) {
+      wasTvModalOpenRef.current = false;
+      if (!loadFailed) {
+        setShowControls(true);
+      }
+    }
+  }, [deviceType, hasOpenPlaybackModal, loadFailed, setShowControls, showControls]);
+
+  useEffect(() => {
+    if (deviceType === "tv" && loadFailed) {
+      setShowControls(false);
+    }
+  }, [deviceType, loadFailed, setShowControls]);
+
   useEffect(() => {
 
     setVideoRef(videoRef);
@@ -269,8 +335,31 @@ export default function PlayScreen() {
 
   useEffect(() => {
     const backAction = () => {
-      if (fullscreen.isFullscreen) {
-        void fullscreen.exit();
+      if (deviceType === "tv" && isNativeFullscreen) {
+        const dismissPromise = videoRef.current?.dismissFullscreenPlayer();
+        if (dismissPromise) {
+          void dismissPromise.catch(() => undefined);
+        }
+        return true;
+      }
+      if (isImmersiveFullscreen) {
+        void exitImmersiveFullscreen();
+        return true;
+      }
+      if (showEpisodeModal) {
+        setShowEpisodeModal(false);
+        return true;
+      }
+      if (showSourceModal) {
+        setShowSourceModal(false);
+        return true;
+      }
+      if (showSpeedModal) {
+        setShowSpeedModal(false);
+        return true;
+      }
+      if (showIntroOutroModal) {
+        setShowIntroOutroModal(false);
         return true;
       }
       if (showControls) {
@@ -284,7 +373,23 @@ export default function PlayScreen() {
     const backHandler = BackHandler.addEventListener("hardwareBackPress", backAction);
 
     return () => backHandler.remove();
-  }, [showControls, setShowControls, router, fullscreen]);
+  }, [
+    deviceType,
+    exitImmersiveFullscreen,
+    isImmersiveFullscreen,
+    isNativeFullscreen,
+    router,
+    setShowControls,
+    setShowEpisodeModal,
+    setShowIntroOutroModal,
+    setShowSourceModal,
+    setShowSpeedModal,
+    showControls,
+    showEpisodeModal,
+    showIntroOutroModal,
+    showSourceModal,
+    showSpeedModal,
+  ]);
 
   useEffect(() => {
     let timeoutId: NodeJS.Timeout | null = null;
@@ -303,7 +408,7 @@ export default function PlayScreen() {
 
         Toast.show({
           type: "info",
-          text1: "当前线路无响应，正在自动切换播放源",
+          text1: "当前线路无响应，正在重试或切换播放源",
         });
         void state.handleVideoError("network", episode.url);
       }, 60000); // 1 minute
@@ -338,12 +443,14 @@ export default function PlayScreen() {
               const ns = e?.naturalSize;
               if (ns && ns.width > 0 && ns.height > 0) {
                 naturalSizeRef.current = { width: ns.width, height: ns.height };
-                fullscreen.setNaturalSize({ width: ns.width, height: ns.height });
+                setImmersiveNaturalSize({ width: ns.width, height: ns.height });
               }
             }}
             onFullscreenUpdate={(e) => {
-              setIsFullscreen(e.fullscreenUpdate === VideoFullscreenUpdate.PLAYER_DID_PRESENT);
-              if (e.fullscreenUpdate === VideoFullscreenUpdate.PLAYER_DID_DISMISS) {
+              if (e.fullscreenUpdate === VideoFullscreenUpdate.PLAYER_DID_PRESENT) {
+                setIsNativeFullscreen(true);
+              } else if (e.fullscreenUpdate === VideoFullscreenUpdate.PLAYER_DID_DISMISS) {
+                setIsNativeFullscreen(false);
                 void unlockAfterFullscreen();
               }
             }}
@@ -359,6 +466,7 @@ export default function PlayScreen() {
             showControls={showControls}
             setShowControls={setShowControls}
             onToggleFullscreen={() => void toggleFullscreen()}
+            isFullscreen={isNativeFullscreen}
           />
         )}
 
@@ -373,9 +481,11 @@ export default function PlayScreen() {
 
         {deviceType !== "tv" && currentEpisode?.url ? (
           <MobileVodControls
-            isFullscreen={fullscreen.isFullscreen}
-            onToggleFullscreen={fullscreen.toggle}
-            onBack={() => (fullscreen.isFullscreen ? void fullscreen.exit() : router.back())}
+            isFullscreen={isImmersiveFullscreen}
+            onToggleFullscreen={toggleImmersiveFullscreen}
+            onBack={() =>
+              isImmersiveFullscreen ? void exitImmersiveFullscreen() : router.back()
+            }
           />
         ) : null}
 

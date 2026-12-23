@@ -138,17 +138,22 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
   setVideoRef: (ref) => set({ videoRef: ref }),
 
   loadVideo: async ({ source, id, episodeIndex, position, title }) => {
-    let detail = useDetailStore.getState().detail;
-    let episodes: string[] = [];
+    const detailState = useDetailStore.getState();
+    let detail = detailState.detail;
+    const detailMatchesVideo =
+      !!detail &&
+      detail.source === source &&
+      String(detail.id) === String(id) &&
+      detail.title === title;
+    let episodes = episodesSelectorBySource(
+      detailMatchesVideo ? detail!.source : source,
+    )(detailState);
 
-    // 如果有detail，使用detail的source获取episodes；否则使用传入的source
-    if (detail && detail.source) {
-      logger.info(`[INFO] Using existing detail source "${detail.source}" to get episodes`);
-      episodes = episodesSelectorBySource(detail.source)(useDetailStore.getState());
-    } else {
-      logger.info(`[INFO] No existing detail, using provided source "${source}" to get episodes`);
-      episodes = episodesSelectorBySource(source)(useDetailStore.getState());
-    }
+    logger.info(
+      detailMatchesVideo
+        ? `[INFO] Using matching detail source "${source}" to get episodes`
+        : `[INFO] Detail does not match requested video (source: ${source}, id: ${id}); using provided source`,
+    );
 
     set({
       isLoading: true,
@@ -159,7 +164,13 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
       _introSkippedKey: null,
     });
 
-    const needsDetailInit = !detail || !episodes || episodes.length === 0 || detail.title !== title;
+    const needsDetailInit =
+      !detail ||
+      detail.source !== source ||
+      String(detail.id) !== String(id) ||
+      detail.title !== title ||
+      !episodes ||
+      episodes.length === 0;
 
     if (needsDetailInit) {
       await useDetailStore.getState().init(title, source, id);
@@ -214,21 +225,6 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
       }
 
       logger.info(`[SUCCESS] Detail and episodes loaded - source: ${detail.source_name}, episodes: ${episodes.length}`);
-    } else {
-      // 即使是缓存的数据，也要确保使用正确的source获取episodes
-      if (detail && detail.source && detail.source !== source) {
-        logger.info(
-          `[INFO] Cached detail source "${detail.source}" differs from provided source "${source}", updating episodes`,
-        );
-        episodes = episodesSelectorBySource(detail.source)(useDetailStore.getState());
-
-        if (!episodes || episodes.length === 0) {
-          logger.warn(
-            `[WARN] Cached detail source "${detail.source}" has no episodes, trying provided source "${source}"`,
-          );
-          episodes = episodesSelectorBySource(source)(useDetailStore.getState());
-        }
-      }
     }
 
     // 最终验证：确保我们有有效的detail和episodes数据
@@ -511,10 +507,22 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
   skipIntro: () => {
     const { introEndTime, videoRef, currentEpisodeIndex } = get();
     if (!introEndTime) return;
-    set({ _introSkippedKey: `${currentEpisodeIndex}:${introEndTime}` });
-    void videoRef?.current?.setPositionAsync(introEndTime).catch((error) => {
-      logger.debug("Failed to skip intro:", error);
-    });
+    const skipKey = `${currentEpisodeIndex}:${introEndTime}`;
+    const seekPromise = videoRef?.current?.setPositionAsync(introEndTime);
+    if (!seekPromise) return;
+    void seekPromise
+      .then(() => {
+        const latest = get();
+        if (
+          latest.currentEpisodeIndex === currentEpisodeIndex &&
+          latest.introEndTime === introEndTime
+        ) {
+          set({ _introSkippedKey: skipKey });
+        }
+      })
+      .catch((error) => {
+        logger.debug("Failed to skip intro:", error);
+      });
   },
 
   _savePlayRecord: (updates = {}, options = {}) => {
@@ -592,10 +600,22 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
     ) {
       const skipKey = `${currentEpisodeIndex}:${safeIntroEndTime}`;
       if (_introSkippedKey !== skipKey && videoRef?.current) {
-        set({ status: newStatus, progressPosition, _introSkippedKey: skipKey });
-        void videoRef.current.setPositionAsync(safeIntroEndTime).catch((error) => {
-          logger.debug("Failed to auto-skip intro:", error);
-        });
+        set({ status: newStatus, progressPosition });
+        void videoRef.current
+          .setPositionAsync(safeIntroEndTime)
+          .then(() => {
+            const latest = get();
+            if (
+              latest.currentEpisodeIndex === currentEpisodeIndex &&
+              latest.introEndTime === safeIntroEndTime &&
+              latest.autoSkipIntro
+            ) {
+              set({ _introSkippedKey: skipKey });
+            }
+          })
+          .catch((error) => {
+            logger.debug("Failed to auto-skip intro:", error);
+          });
         return;
       }
     }

@@ -161,6 +161,113 @@ describe("groupSearchResults", () => {
     expect(withoutResolution[0].resolution).toBeUndefined();
   });
 
+  it("缺年份条目并入同标题/类型/季的已知年份组，避免双卡", () => {
+    const groups = groupSearchResults([
+      makeResult({ source: "known-a", title: "三体", year: "2023", episodes: makeEpisodes(30) }),
+      makeResult({ source: "unknown", title: "三体", year: "", episodes: makeEpisodes(30) }),
+      makeResult({ source: "known-b", title: "三体", year: "2023", episodes: makeEpisodes(30) }),
+    ]);
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0].year).toBe("2023");
+    expect(groups[0].key).toBe("三体|2023|tv|1");
+    expect(groups[0].sourceCount).toBe(3);
+    expect(groups[0].sources.map((result) => result.source).sort()).toEqual([
+      "known-a",
+      "known-b",
+      "unknown",
+    ]);
+  });
+
+  it("多个已知年份时缺年份并入源数最多的主年份组", () => {
+    const groups = groupSearchResults([
+      makeResult({ source: "y2023", title: "三体", year: "2023", episodes: makeEpisodes(30) }),
+      makeResult({ source: "y2024-a", title: "三体", year: "2024", episodes: makeEpisodes(10) }),
+      makeResult({ source: "y2024-b", title: "三体", year: "2024", episodes: makeEpisodes(10) }),
+      makeResult({ source: "unknown", title: "三体", year: "" }),
+    ]);
+
+    expect(groups).toHaveLength(2);
+    const primary = groups.find((group) => group.year === "2024");
+    const other = groups.find((group) => group.year === "2023");
+    expect(primary?.sourceCount).toBe(3);
+    expect(primary?.sources.map((result) => result.source)).toContain("unknown");
+    expect(primary?.key).toBe("三体|2024|tv|1");
+    expect(other?.sourceCount).toBe(1);
+  });
+
+  it("源数相同时缺年份并入集数更多的主年份组", () => {
+    const groups = groupSearchResults([
+      makeResult({ source: "y2023", title: "三体", year: "2023", episodes: makeEpisodes(12) }),
+      makeResult({ source: "y2024", title: "三体", year: "2024", episodes: makeEpisodes(30) }),
+      makeResult({ source: "unknown", title: "三体", year: "", episodes: makeEpisodes(1) }),
+    ]);
+
+    expect(groups).toHaveLength(2);
+    expect(groups.find((group) => group.year === "2024")?.sourceCount).toBe(2);
+    expect(groups.find((group) => group.year === "2023")?.sourceCount).toBe(1);
+  });
+
+  it("全部缺年份时保留一个未知年份组", () => {
+    const groups = groupSearchResults([
+      makeResult({ source: "a", title: "三体", year: "" }),
+      makeResult({ source: "b", title: "三体", year: "" }),
+    ]);
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0].year).toBe("");
+    expect(groups[0].sourceCount).toBe(2);
+  });
+
+  it("缺年份只并入同片类型和同季的已知年份组", () => {
+    const groups = groupSearchResults([
+      makeResult({ source: "tv-s1", title: "三体", year: "2023", type_name: "剧集", episodes: makeEpisodes(30) }),
+      makeResult({
+        source: "tv-s1-unknown",
+        title: "三体",
+        year: "",
+        type_name: "剧集",
+        episodes: makeEpisodes(30),
+      }),
+      makeResult({
+        source: "tv-s2-unknown",
+        title: "三体 第二季",
+        year: "",
+        type_name: "剧集",
+        episodes: makeEpisodes(10),
+      }),
+      makeResult({
+        source: "movie-unknown",
+        title: "三体",
+        year: "",
+        type_name: "电影",
+        episodes: makeEpisodes(1),
+      }),
+    ]);
+
+    expect(groups).toHaveLength(3);
+    expect(groups.find((group) => group.year === "2023")?.sourceCount).toBe(2);
+    expect(groups.find((group) => group.mediaType === "movie")?.sources.map((result) => result.source)).toEqual([
+      "movie-unknown",
+    ]);
+    expect(groups.find((group) => group.season === "2")?.sources.map((result) => result.source)).toEqual([
+      "tv-s2-unknown",
+    ]);
+  });
+
+  it("缺年份条目集数更多时仍保留已知年份与分组 key", () => {
+    const groups = groupSearchResults([
+      makeResult({ source: "known", title: "三体", year: "2023", episodes: makeEpisodes(12) }),
+      makeResult({ source: "unknown", title: "三体", year: "", episodes: makeEpisodes(30) }),
+    ]);
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0].year).toBe("2023");
+    expect(groups[0].key).toBe("三体|2023|tv|1");
+    expect(groups[0].episodes).toBe(30);
+    expect(groups[0].sourceCount).toBe(2);
+  });
+
   it("空结果返回空数组", () => {
     expect(groupSearchResults([])).toEqual([]);
   });

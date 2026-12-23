@@ -145,4 +145,55 @@ describe("resolveResumePlayback", () => {
     expect(getPlayRecordProgress(makeRecord({ total_time: 0 }))).toBe(0);
     expect(normalizePlayRecordSourceFamily("非凡影视")).toBe("非凡");
   });
+
+  it("已接近播完（progress >= 0.97）且有下一集时返回下一集 0 秒", () => {
+    const match = findBestResumeRecord(
+      { "srcA+1": makeRecord({ index: 2, play_time: 975, total_time: 1000 }) },
+      { source: "srcA", id: "1", title: "庆余年 第二季" },
+    );
+
+    expect(resolveResumePlayback(match, 4)).toEqual({
+      episodeIndex: 2,
+      episodeNumber: 3,
+      position: 0,
+      progress: 0,
+    });
+  });
+
+  it("progress 恰好 0.97 也进入下一集，低于阈值仍停在当前进度", () => {
+    const atThreshold = findBestResumeRecord(
+      { "srcA+1": makeRecord({ index: 2, play_time: 970, total_time: 1000 }) },
+      { source: "srcA", id: "1", title: "庆余年 第二季" },
+    );
+    const belowThreshold = findBestResumeRecord(
+      { "srcA+2": makeRecord({ index: 2, play_time: 960, total_time: 1000 }) },
+      { source: "srcA", id: "2", title: "庆余年 第二季" },
+    );
+
+    expect(resolveResumePlayback(atThreshold, 4)).toMatchObject({
+      episodeIndex: 2,
+      episodeNumber: 3,
+      position: 0,
+    });
+    expect(resolveResumePlayback(belowThreshold, 4)).toEqual({
+      episodeIndex: 1,
+      episodeNumber: 2,
+      position: 960000,
+      progress: 0.96,
+    });
+  });
+
+  it("已接近播完但已是最后一集时返回 null（详情显示立即播放）", () => {
+    const lastEpisode = findBestResumeRecord(
+      { "srcA+1": makeRecord({ index: 4, play_time: 990, total_time: 1000 }) },
+      { source: "srcA", id: "1", title: "庆余年 第二季" },
+    );
+    const beyondLast = findBestResumeRecord(
+      { "srcA+2": makeRecord({ index: 9, play_time: 1000, total_time: 1000 }) },
+      { source: "srcA", id: "2", title: "庆余年 第二季" },
+    );
+
+    expect(resolveResumePlayback(lastEpisode, 4)).toBeNull();
+    expect(resolveResumePlayback(beyondLast, 4)).toBeNull();
+  });
 });

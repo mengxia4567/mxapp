@@ -111,6 +111,11 @@ export default function LiveScreen() {
     return currentGroupChannels.filter((e) => e.name.toLowerCase().includes(kw));
   }, [currentGroupChannels, channelFilter]);
   const currentEntry = currentGroupChannels[currentChannelIndex] || null;
+  /** 重载成功后尽量恢复当前分组与频道（用 ref 捕获，不进入加载 effect 依赖） */
+  const selectedGroupRef = useRef(selectedGroup);
+  selectedGroupRef.current = selectedGroup;
+  const currentChannelNameRef = useRef<string | null>(null);
+  currentChannelNameRef.current = currentEntry?.name ?? null;
   /** TV 浏览列表时：主画面静音，右侧预览窗出声 */
   const previewMode = deviceType === "tv" && isChannelListVisible;
   const previewEntry = visibleChannels[Math.min(previewIndex, Math.max(0, visibleChannels.length - 1))] || null;
@@ -174,10 +179,15 @@ export default function LiveScreen() {
     onPrev: () => changeChannelRef.current("prev"),
   });
 
-  // 离开 App（回桌面 / 息屏）时暂停直播；可在通知栏点播放继续（保持与点播一致）
+  // 离开 App（回桌面 / 息屏）时按设置决定是否暂停直播（与点播一致；后台开关默认关闭）
   useEffect(() => {
-    const sub = AppState.addEventListener("change", (st) => {
-      if (st !== "active") playerRef.current?.pause();
+    const sub = AppState.addEventListener("change", (nextAppState) => {
+      if (
+        (nextAppState === "background" || nextAppState === "inactive") &&
+        !useSettingsStore.getState().backgroundPlaybackEnabled
+      ) {
+        playerRef.current?.pause();
+      }
     });
     return () => sub.remove();
   }, []);
@@ -229,19 +239,30 @@ export default function LiveScreen() {
           throw new Error("直播源解析失败：未找到可播放频道，请检查订阅地址格式");
         }
 
+        const previousGroup = selectedGroupRef.current;
+        const previousChannelName = currentChannelNameRef.current;
+        const nextGroup = grouped.groupNames.includes(previousGroup)
+          ? previousGroup
+          : grouped.groupNames[0] || "";
+        const nextGroupChannels = grouped.groups[nextGroup] || [];
+        const matchedChannelIndex = previousChannelName
+          ? nextGroupChannels.findIndex((entry) => entry.name === previousChannelName)
+          : -1;
+        const nextChannelIndex = matchedChannelIndex >= 0 ? matchedChannelIndex : 0;
+
         setGroupedChannels(grouped.groups);
         setChannelGroups(grouped.groupNames);
-        setSelectedGroup(grouped.groupNames[0] || "");
-        setCurrentChannelIndex(0);
+        setSelectedGroup(nextGroup);
+        setCurrentChannelIndex(nextChannelIndex);
         setCurrentSourceIndex(0);
-        setPreviewIndex(0);
+        setPreviewIndex(nextChannelIndex);
         setChannelFilter("");
         setLiveFailed(false);
         setLastLoadedAt(Date.now());
         autoHealRef.current = { key: "", tried: 0 };
 
-        const first = (grouped.groups[grouped.groupNames[0] || ""] || [])[0];
-        if (first) showChannelTitle(first.name);
+        const restoredEntry = nextGroupChannels[nextChannelIndex];
+        if (restoredEntry) showChannelTitle(restoredEntry.name);
       } catch (error) {
         if (!alive) return;
         const message =
@@ -364,25 +385,19 @@ export default function LiveScreen() {
   const handleTVEvent = useCallback(
     (event: HWEvent) => {
       if (deviceType !== "tv" || channelGroups.length === 0) return;
-      if (isChannelListVisible) return;
+      if (isSourcePanelVisible || isChannelListVisible) return;
       if (event.eventType === "down") {
         setPreviewIndex(currentChannelIndex);
         setIsChannelListVisible(true);
       } else if (event.eventType === "up") openSourcePanel();
-      // 列表打开时：左右键切分组（列表内导航）；否则：左右键直接换台
-      else if (event.eventType === "left") {
-        if (isChannelListVisible) changeGroup("prev");
-        else changeChannel("prev");
-      } else if (event.eventType === "right") {
-        if (isChannelListVisible) changeGroup("next");
-        else changeChannel("next");
-      }
+      else if (event.eventType === "left") changeChannel("prev");
+      else if (event.eventType === "right") changeChannel("next");
     },
     [
       changeChannel,
-      changeGroup,
       channelGroups.length,
       isChannelListVisible,
+      isSourcePanelVisible,
       deviceType,
       openSourcePanel,
       currentChannelIndex,
@@ -433,12 +448,22 @@ export default function LiveScreen() {
   const lastLoadedText = useMemo(() => {
     if (!lastLoadedAt) return null;
     const date = new Date(lastLoadedAt);
+    const now = new Date();
     const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startOfLoadedDay = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    const dayDiff = Math.round((startOfToday - startOfLoadedDay) / 86_400_000);
+    const dayLabel =
+      dayDiff === 0
+        ? "今天"
+        : dayDiff === 1
+          ? "昨天"
+          : `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
     const lineCount = Object.values(groupedChannels).reduce(
       (total, entries) => total + entries.reduce((sum, entry) => sum + entry.sources.length, 0),
       0,
     );
-    return `上次成功加载：今天 ${time} · ${channelGroups.length} 个频道 / ${lineCount} 条线路`;
+    return `上次成功加载：${dayLabel} ${time} · ${channelGroups.length} 个频道 / ${lineCount} 条线路`;
   }, [lastLoadedAt, channelGroups.length, groupedChannels]);
 
   const renderLiveBanner = () => {
@@ -595,7 +620,11 @@ export default function LiveScreen() {
                             currentGroupChannels.findIndex((c) => c.name === item.name),
                           )
                         }
-                        isSelected={deviceType === "tv" ? previewIndex === index : index === currentChannelIndex}
+                        isSelected={
+                          deviceType === "tv"
+                            ? previewIndex === index
+                            : item.name === currentEntry?.name
+                        }
                         hasTVPreferredFocus={deviceType === "tv" && previewIndex === index}
                         style={dynamicStyles.channelItem}
                         textStyle={dynamicStyles.channelItemText}
@@ -708,7 +737,7 @@ export default function LiveScreen() {
 
   // 根据设备类型决定是否包装在响应式导航中
   if (deviceType === "tv") {
-    if (!hasChannels && !isLoading) {
+    if (!hasChannels) {
       return (
         <View style={liveStyles.tvScreen}>
           <TvTopBar />

@@ -299,6 +299,7 @@ export default function SettingsScreen() {
             </ThemedText>
           )}
           <StyledButton
+            ref={saveButtonRef}
             text={isLoading ? "保存中..." : "保存设置"}
             onPress={handleSave}
             variant="primary"

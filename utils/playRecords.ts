@@ -3,6 +3,7 @@ import { normalizeTitle } from "@/utils/normalizeTitle";
 
 const PLAY_RECORD_YEAR_PATTERN = /(?:19|20)\d{2}/;
 const SOURCE_FAMILY_SUFFIX = /(资源站|资源|影视|短剧|点播|影院|采集|高清|网|站)+$/;
+const NEAR_FINISHED_PROGRESS = 0.97;
 
 export interface ResumeRecordTarget {
   source?: string | null;
@@ -151,11 +152,24 @@ export function resolveResumePlayback(
   const episodeIndex = Math.max(0, Math.min(requestedIndex, episodeCount - 1));
   const playedSeconds = Number(match.record.play_time);
   const safeSeconds = Number.isFinite(playedSeconds) ? Math.max(0, playedSeconds) : 0;
+  const progress = getPlayRecordProgress(match.record);
+
+  // 快播完时不要把用户送回片尾：有下一集直接播下一集开头，否则让详情回到「立即播放」。
+  if (progress >= NEAR_FINISHED_PROGRESS) {
+    if (episodeIndex >= episodeCount - 1) return null;
+    const nextIndex = episodeIndex + 1;
+    return {
+      episodeIndex: nextIndex,
+      episodeNumber: nextIndex + 1,
+      position: 0,
+      progress: 0,
+    };
+  }
 
   return {
     episodeIndex,
     episodeNumber: episodeIndex + 1,
     position: Math.round(safeSeconds * 1000),
-    progress: getPlayRecordProgress(match.record),
+    progress,
   };
 }

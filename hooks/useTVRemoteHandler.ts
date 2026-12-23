@@ -1,83 +1,118 @@
-import { useEffect, useRef, useCallback } from "react";
-import { useTVEventHandler, HWEvent } from "react-native";
+import { useCallback, useEffect, useRef } from "react";
+import { HWEvent, useTVEventHandler } from "react-native";
 import usePlayerStore from "@/stores/playerStore";
 
-const SEEK_STEP = 20 * 1000; // 快进/快退的时间步长（毫秒）
-
-// 定时器延迟时间（毫秒）
+const SEEK_STEP = 20 * 1000;
 const CONTROLS_TIMEOUT = 5000;
 
 /**
- * 管理播放器控件的显示/隐藏、遥控器事件和自动隐藏定时器。
- * @returns onScreenPress - 一个函数，用于处理屏幕点击事件，以显示控件并重置定时器。
+ * 管理 TV 播放器控件的显示/隐藏、遥控器事件和自动隐藏定时器。
  */
 export const useTVRemoteHandler = () => {
-  const { showControls, setShowControls, showEpisodeModal, togglePlayPause, seek } = usePlayerStore();
+  const {
+    showControls,
+    setShowControls,
+    showEpisodeModal,
+    showSourceModal,
+    showSpeedModal,
+    showIntroOutroModal,
+    loadFailed,
+    togglePlayPause,
+    seek,
+  } = usePlayerStore();
 
-  const controlsTimer = useRef<NodeJS.Timeout | null>(null);
-  const fastForwardIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const controlsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fastForwardIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const hasBlockingOverlay =
+    showEpisodeModal || showSourceModal || showSpeedModal || showIntroOutroModal || loadFailed;
 
-  // 重置或启动隐藏控件的定时器
-  const resetTimer = useCallback(() => {
-    // 清除之前的定时器
+  const clearControlsTimer = useCallback(() => {
     if (controlsTimer.current) {
       clearTimeout(controlsTimer.current);
+      controlsTimer.current = null;
     }
-    // 设置新的定时器
-    controlsTimer.current = setTimeout(() => {
-      setShowControls(false);
-    }, CONTROLS_TIMEOUT);
-  }, [setShowControls]);
-
-  // 当控件显示时，启动定时器
-  useEffect(() => {
-    if (showControls) {
-      resetTimer();
-    } else {
-      // 如果控件被隐藏，清除定时器
-      if (controlsTimer.current) {
-        clearTimeout(controlsTimer.current);
-      }
-    }
-
-    // 组件卸载时清除定时器
-    return () => {
-      if (controlsTimer.current) {
-        clearTimeout(controlsTimer.current);
-      }
-    };
-  }, [showControls, resetTimer]);
-
-  // 组件卸载时清除快进定时器
-  useEffect(() => {
-    return () => {
-      if (fastForwardIntervalRef.current) {
-        clearInterval(fastForwardIntervalRef.current);
-      }
-    };
   }, []);
 
-  // 处理遥控器事件
+  const clearLongPress = useCallback(() => {
+    if (fastForwardIntervalRef.current) {
+      clearInterval(fastForwardIntervalRef.current);
+      fastForwardIntervalRef.current = null;
+    }
+  }, []);
+
+  // 重置或启动隐藏控件的定时器；弹窗/失败态下不启动计时器。
+  const resetTimer = useCallback(() => {
+    clearControlsTimer();
+    if (hasBlockingOverlay) return;
+
+    controlsTimer.current = setTimeout(() => {
+      controlsTimer.current = null;
+      const state = usePlayerStore.getState();
+      if (
+        state.showEpisodeModal ||
+        state.showSourceModal ||
+        state.showSpeedModal ||
+        state.showIntroOutroModal ||
+        state.loadFailed
+      ) {
+        return;
+      }
+      setShowControls(false);
+    }, CONTROLS_TIMEOUT);
+  }, [clearControlsTimer, hasBlockingOverlay, setShowControls]);
+
+  useEffect(() => {
+    if (hasBlockingOverlay) {
+      clearControlsTimer();
+      clearLongPress();
+      return;
+    }
+
+    if (showControls) {
+      clearLongPress();
+      resetTimer();
+    } else {
+      clearControlsTimer();
+    }
+
+    return clearControlsTimer;
+  }, [clearControlsTimer, clearLongPress, hasBlockingOverlay, resetTimer, showControls]);
+
+  useEffect(() => {
+    return () => {
+      clearLongPress();
+      clearControlsTimer();
+    };
+  }, [clearControlsTimer, clearLongPress]);
+
   const handleTVEvent = useCallback(
     (event: HWEvent) => {
-      if (showEpisodeModal) {
+      const isLongPressEvent = event.eventType === "longRight" || event.eventType === "longLeft";
+      const isLongPressEnd = isLongPressEvent && event.eventKeyAction !== 0;
+
+      // 长按结束（或弹窗/失败态强制中断）必须先清理 interval，再允许早退。
+      if (isLongPressEnd || hasBlockingOverlay) {
+        clearLongPress();
+      }
+
+      if (hasBlockingOverlay) {
         return;
       }
 
-      if (event.eventType === "longRight" || event.eventType === "longLeft") {
-        if (event.eventKeyAction === 1) {
-          if (fastForwardIntervalRef.current) {
-            clearInterval(fastForwardIntervalRef.current);
-            fastForwardIntervalRef.current = null;
-          }
-        }
+      if (event.eventType === "blur") {
+        clearLongPress();
+        return;
+      }
+
+      if (event.eventType === "focus") {
+        return;
       }
 
       resetTimer();
 
       if (showControls) {
-        // 如果控制条已显示，则不处理后台的快进/快退等操作
-        // 避免与控制条上的按钮焦点冲突
+        // 控制条已显示时，让焦点在控件上移动；不处理后台快进/快退/播放切换。
+        clearLongPress();
         return;
       }
 
@@ -87,12 +122,12 @@ export const useTVRemoteHandler = () => {
           setShowControls(true);
           break;
         case "left":
-          seek(-SEEK_STEP); // 快退15秒
+          seek(-SEEK_STEP);
           break;
         case "longLeft":
           if (!fastForwardIntervalRef.current && event.eventKeyAction === 0) {
             fastForwardIntervalRef.current = setInterval(() => {
-              seek(-SEEK_STEP); 
+              seek(-SEEK_STEP);
             }, 200);
           }
           break;
@@ -100,10 +135,9 @@ export const useTVRemoteHandler = () => {
           seek(SEEK_STEP);
           break;
         case "longRight":
-          // 长按开始: 启动连续快进
           if (!fastForwardIntervalRef.current && event.eventKeyAction === 0) {
             fastForwardIntervalRef.current = setInterval(() => {
-              seek(SEEK_STEP); 
+              seek(SEEK_STEP);
             }, 200);
           }
           break;
@@ -112,20 +146,31 @@ export const useTVRemoteHandler = () => {
           break;
       }
     },
-    [showControls, showEpisodeModal, setShowControls, resetTimer, togglePlayPause, seek]
+    [
+      clearLongPress,
+      hasBlockingOverlay,
+      resetTimer,
+      seek,
+      setShowControls,
+      showControls,
+      togglePlayPause,
+    ],
   );
 
   useTVEventHandler(handleTVEvent);
 
-  // 处理屏幕点击事件
   const onScreenPress = () => {
-    // 切换控件的显示状态
-    const newShowControls = !showControls;
-    setShowControls(newShowControls);
+    if (hasBlockingOverlay) {
+      clearControlsTimer();
+      return;
+    }
 
-    // 如果控件变为显示状态，则重置定时器
-    if (newShowControls) {
+    const nextShowControls = !showControls;
+    setShowControls(nextShowControls);
+    if (nextShowControls) {
       resetTimer();
+    } else {
+      clearControlsTimer();
     }
   };
 

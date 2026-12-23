@@ -1,24 +1,81 @@
 import React from "react";
-import { View, Text, StyleSheet, Pressable } from "react-native";
-import { Pause, Play, SkipForward, List, Tv, ArrowDownToDot, ArrowUpFromDot, Gauge, Maximize, Wifi } from "lucide-react-native";
-import { ThemedText } from "@/components/ThemedText";
+import { StyleSheet, Text, View } from "react-native";
+import {
+  ArrowDownToDot,
+  ArrowUpFromDot,
+  Gauge,
+  List,
+  Maximize,
+  Minimize,
+  Pause,
+  Play,
+  SkipForward,
+  Tv,
+  Wifi,
+} from "lucide-react-native";
 import { MediaButton } from "@/components/MediaButton";
-
 import usePlayerStore from "@/stores/playerStore";
 import useDetailStore from "@/stores/detailStore";
 import { useSources } from "@/stores/sourceStore";
+import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 
 interface PlayerControlsProps {
   showControls: boolean;
   setShowControls: (show: boolean) => void;
-  /** 全屏切换（由播放页传入；使用 expo-av 原生全屏） */
+  /** TV 原生全屏切换 */
   onToggleFullscreen?: () => void;
+  /** TV 原生全屏当前状态 */
+  isFullscreen?: boolean;
 }
+
+const formatTime = (milliseconds: number) => {
+  if (!Number.isFinite(milliseconds) || milliseconds <= 0) return "00:00";
+  const totalSeconds = Math.floor(milliseconds / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+  }
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+};
+
+const getMetrics = (screenWidth: number) => {
+  const isLargeTv = screenWidth >= 1440;
+  return isLargeTv
+    ? {
+        overlayPadding: 36,
+        titleSize: 26,
+        metaSize: 16,
+        timeSize: 18,
+        iconSize: 30,
+        labelSize: 14,
+        badgeSize: 12,
+        controlGap: 12,
+        controlMaxWidth: 184,
+        progressHeight: 10,
+        buttonPaddingVertical: 12,
+      }
+    : {
+        overlayPadding: 20,
+        titleSize: 18,
+        metaSize: 13,
+        timeSize: 13,
+        iconSize: 22,
+        labelSize: 11,
+        badgeSize: 10,
+        controlGap: 6,
+        controlMaxWidth: 112,
+        progressHeight: 8,
+        buttonPaddingVertical: 8,
+      };
+};
 
 export const PlayerControls: React.FC<PlayerControlsProps> = ({
   showControls,
   setShowControls,
   onToggleFullscreen,
+  isFullscreen = false,
 }) => {
   const {
     currentEpisodeIndex,
@@ -43,20 +100,40 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
 
   const { detail } = useDetailStore();
   const resources = useSources();
+  const { screenWidth } = useResponsiveLayout();
+  const metrics = getMetrics(screenWidth);
 
-  const videoTitle = detail?.title || "";
+  const isLoaded = Boolean(status?.isLoaded);
+  const isPlaying = Boolean(status?.isLoaded && status.isPlaying);
   const currentEpisode = episodes[currentEpisodeIndex];
   const currentEpisodeTitle = currentEpisode?.title;
-  const currentSource = resources.find((r) => r.source === detail?.source);
-  const currentSourceName = currentSource?.source_name;
-  const hasNextEpisode = currentEpisodeIndex < (episodes.length || 0) - 1;
+  const currentSource = resources.find((resource) => resource.source === detail?.source);
+  const currentSourceName =
+    currentSource?.source_name || detail?.source_name || detail?.source || "未知源";
+  const currentResolution = detail?.resolution || currentSource?.resolution;
+  const episodeCount = episodes.length || 0;
+  const currentEpisodeNumber =
+    episodeCount > 0 ? Math.min(episodeCount, Math.max(1, currentEpisodeIndex + 1)) : 0;
+  const hasNextEpisode = currentEpisodeIndex < episodeCount - 1;
 
-  const formatTime = (milliseconds: number) => {
-    if (!milliseconds) return "00:00";
-    const totalSeconds = Math.floor(milliseconds / 1000);
-    const minutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    return `${minutes.toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
+  const rawProgress = isSeeking ? seekPosition : progressPosition;
+  const progress = Number.isFinite(rawProgress) ? Math.max(0, Math.min(1, rawProgress)) : 0;
+  const positionMillis = status?.isLoaded ? status.positionMillis || 0 : 0;
+  const durationMillis = status?.isLoaded ? status.durationMillis || 0 : 0;
+
+  const titleLine = currentEpisodeTitle
+    ? `${detail?.title || "正在播放"} - ${currentEpisodeTitle}`
+    : detail?.title || "正在播放";
+  const metaParts = [
+    `源：${currentSourceName}`,
+    `清晰度：${currentResolution || "未知"}`,
+    episodeCount > 0 ? `第 ${currentEpisodeNumber}/${episodeCount} 集` : "暂无剧集",
+    `线路：${vodPath === "proxy" ? "代理" : "直连"}`,
+  ];
+
+  const runAction = (action: () => void) => () => {
+    setShowControls(true);
+    action();
   };
 
   const onPlayNextEpisode = () => {
@@ -65,77 +142,207 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
     }
   };
 
+  const PlayPauseIcon = isPlaying ? Pause : Play;
+  const FullscreenIcon = isFullscreen ? Minimize : Maximize;
+
   return (
-    <View style={styles.controlsOverlay}>
+    <View style={[styles.controlsOverlay, { padding: metrics.overlayPadding }]}>
       <View style={styles.topControls}>
-        <Text style={styles.controlTitle}>
-          {videoTitle} {currentEpisodeTitle ? `- ${currentEpisodeTitle}` : ""}{" "}
-          {currentSourceName ? `(${currentSourceName})` : ""}
-        </Text>
+        <View style={styles.titleBlock}>
+          <Text
+            style={[styles.controlTitle, { fontSize: metrics.titleSize }]}
+            numberOfLines={1}
+          >
+            {titleLine}
+          </Text>
+          <Text
+            style={[styles.controlMeta, { fontSize: metrics.metaSize }]}
+            numberOfLines={1}
+          >
+            {metaParts.join(" · ")}
+          </Text>
+        </View>
       </View>
 
       <View style={styles.bottomControlsContainer}>
-        <View style={styles.progressBarContainer}>
-          <View style={styles.progressBarBackground} />
+        <View
+          style={[
+            styles.progressBarContainer,
+            { height: metrics.progressHeight },
+          ]}
+        >
+          <View
+            style={[
+              styles.progressBarBackground,
+              {
+                height: metrics.progressHeight,
+                borderRadius: metrics.progressHeight / 2,
+              },
+            ]}
+          />
           <View
             style={[
               styles.progressBarFilled,
               {
-                width: `${(isSeeking ? seekPosition : progressPosition) * 100}%`,
+                width: `${progress * 100}%`,
+                height: metrics.progressHeight,
+                borderRadius: metrics.progressHeight / 2,
               },
             ]}
           />
-          <Pressable style={styles.progressBarTouchable} />
         </View>
 
-        <ThemedText style={{ color: "white", marginTop: 5 }}>
-          {status?.isLoaded
-            ? `${formatTime(status.positionMillis)} / ${formatTime(status.durationMillis || 0)}`
-            : "00:00 / 00:00"}
-        </ThemedText>
+        <View style={styles.timeRow}>
+          <Text style={[styles.timeText, { fontSize: metrics.timeSize }]}>
+            {formatTime(positionMillis)}
+          </Text>
+          <Text style={[styles.timeDivider, { fontSize: metrics.timeSize }]}>/</Text>
+          <Text style={[styles.timeText, { fontSize: metrics.timeSize }]}>
+            {formatTime(durationMillis)}
+          </Text>
+        </View>
 
-        <View style={styles.bottomControls}>
-          <MediaButton onPress={setIntroEndTime} timeLabel={introEndTime ? formatTime(introEndTime) : undefined}>
-            <ArrowDownToDot color="white" size={24} />
-          </MediaButton>
+        <View style={[styles.bottomControls, { gap: metrics.controlGap }]}>
+          <MediaButton
+            icon={ArrowDownToDot}
+            label="片头"
+            badge={introEndTime ? formatTime(introEndTime) : "未设置"}
+            iconSize={metrics.iconSize}
+            labelSize={metrics.labelSize}
+            badgeSize={metrics.badgeSize}
+            buttonStyle={{ paddingVertical: metrics.buttonPaddingVertical }}
+            isSelected={Boolean(introEndTime)}
+            accessibilityLabel={
+              introEndTime
+                ? `片头结束 ${formatTime(introEndTime)}，按下清除`
+                : "设置片头结束"
+            }
+            onPress={runAction(setIntroEndTime)}
+            style={[styles.controlItem, { maxWidth: metrics.controlMaxWidth }]}
+          />
 
-          <MediaButton onPress={togglePlayPause} hasTVPreferredFocus={showControls}>
-            {status?.isLoaded && status.isPlaying ? (
-              <Pause color="white" size={24} />
-            ) : (
-              <Play color="white" size={24} />
-            )}
-          </MediaButton>
+          <MediaButton
+            icon={PlayPauseIcon}
+            label={isPlaying ? "暂停" : "播放"}
+            badge={isLoaded ? (isPlaying ? "播放中" : "已暂停") : "加载中"}
+            iconSize={metrics.iconSize}
+            labelSize={metrics.labelSize}
+            badgeSize={metrics.badgeSize}
+            buttonStyle={{ paddingVertical: metrics.buttonPaddingVertical }}
+            isSelected={isPlaying}
+            hasTVPreferredFocus={showControls}
+            accessibilityLabel={isPlaying ? "暂停" : "播放"}
+            onPress={runAction(togglePlayPause)}
+            style={[styles.controlItem, { maxWidth: metrics.controlMaxWidth }]}
+          />
 
-          <MediaButton onPress={onPlayNextEpisode} disabled={!hasNextEpisode}>
-            <SkipForward color={hasNextEpisode ? "white" : "#666"} size={24} />
-          </MediaButton>
+          <MediaButton
+            icon={SkipForward}
+            label="下一集"
+            badge={hasNextEpisode ? `第 ${currentEpisodeIndex + 2} 集` : "已是末集"}
+            iconSize={metrics.iconSize}
+            labelSize={metrics.labelSize}
+            badgeSize={metrics.badgeSize}
+            buttonStyle={{ paddingVertical: metrics.buttonPaddingVertical }}
+            disabled={!hasNextEpisode}
+            accessibilityLabel={
+              hasNextEpisode ? `播放下一集，第 ${currentEpisodeIndex + 2} 集` : "已是最后一集"
+            }
+            onPress={runAction(onPlayNextEpisode)}
+            style={[styles.controlItem, { maxWidth: metrics.controlMaxWidth }]}
+          />
 
-          <MediaButton onPress={setOutroStartTime} timeLabel={outroStartTime ? formatTime(outroStartTime) : undefined}>
-            <ArrowUpFromDot color="white" size={24} />
-          </MediaButton>
+          <MediaButton
+            icon={ArrowUpFromDot}
+            label="片尾"
+            badge={outroStartTime ? formatTime(outroStartTime) : "未设置"}
+            iconSize={metrics.iconSize}
+            labelSize={metrics.labelSize}
+            badgeSize={metrics.badgeSize}
+            buttonStyle={{ paddingVertical: metrics.buttonPaddingVertical }}
+            isSelected={Boolean(outroStartTime)}
+            accessibilityLabel={
+              outroStartTime
+                ? `片尾开始 ${formatTime(outroStartTime)}，按下清除`
+                : "设置片尾开始"
+            }
+            onPress={runAction(setOutroStartTime)}
+            style={[styles.controlItem, { maxWidth: metrics.controlMaxWidth }]}
+          />
 
-          <MediaButton onPress={() => setShowEpisodeModal(true)}>
-            <List color="white" size={24} />
-          </MediaButton>
+          <MediaButton
+            icon={List}
+            label="选集"
+            badge={episodeCount > 0 ? `${currentEpisodeNumber}/${episodeCount}` : "暂无"}
+            iconSize={metrics.iconSize}
+            labelSize={metrics.labelSize}
+            badgeSize={metrics.badgeSize}
+            buttonStyle={{ paddingVertical: metrics.buttonPaddingVertical }}
+            accessibilityLabel={
+              episodeCount > 0
+                ? `选择剧集，当前第 ${currentEpisodeNumber} 集，共 ${episodeCount} 集`
+                : "选择剧集"
+            }
+            onPress={runAction(() => setShowEpisodeModal(true))}
+            style={[styles.controlItem, { maxWidth: metrics.controlMaxWidth }]}
+          />
 
-          <MediaButton onPress={() => setShowSpeedModal(true)} timeLabel={playbackRate !== 1.0 ? `${playbackRate}x` : undefined}>
-            <Gauge color="white" size={24} />
-          </MediaButton>
+          <MediaButton
+            icon={Gauge}
+            label="倍速"
+            badge={`${playbackRate}x`}
+            iconSize={metrics.iconSize}
+            labelSize={metrics.labelSize}
+            badgeSize={metrics.badgeSize}
+            buttonStyle={{ paddingVertical: metrics.buttonPaddingVertical }}
+            isSelected={Math.abs(playbackRate - 1) > 0.001}
+            accessibilityLabel={`播放速度 ${playbackRate}x`}
+            onPress={runAction(() => setShowSpeedModal(true))}
+            style={[styles.controlItem, { maxWidth: metrics.controlMaxWidth }]}
+          />
 
-          <MediaButton onPress={() => setShowSourceModal(true)}>
-            <Tv color="white" size={24} />
-          </MediaButton>
+          <MediaButton
+            icon={Tv}
+            label="换源"
+            badge={currentResolution || "清晰度"}
+            iconSize={metrics.iconSize}
+            labelSize={metrics.labelSize}
+            badgeSize={metrics.badgeSize}
+            buttonStyle={{ paddingVertical: metrics.buttonPaddingVertical }}
+            accessibilityLabel={`选择播放源，当前 ${currentSourceName}，${currentResolution || "清晰度未知"}`}
+            onPress={runAction(() => setShowSourceModal(true))}
+            style={[styles.controlItem, { maxWidth: metrics.controlMaxWidth }]}
+          />
 
           {/* 线路：直连 / 代理（手动切换，按源记住） */}
-          <MediaButton onPress={() => setVodPath(vodPath === "proxy" ? "direct" : "proxy")} timeLabel={vodPath === "proxy" ? "代理" : "直连"}>
-            <Wifi color="white" size={24} />
-          </MediaButton>
+          <MediaButton
+            icon={Wifi}
+            label="线路"
+            badge={vodPath === "proxy" ? "代理" : "直连"}
+            iconSize={metrics.iconSize}
+            labelSize={metrics.labelSize}
+            badgeSize={metrics.badgeSize}
+            buttonStyle={{ paddingVertical: metrics.buttonPaddingVertical }}
+            isSelected={vodPath === "direct"}
+            accessibilityLabel={`播放线路，当前${vodPath === "proxy" ? "代理" : "直连"}，按下切换`}
+            onPress={runAction(() => setVodPath(vodPath === "proxy" ? "direct" : "proxy"))}
+            style={[styles.controlItem, { maxWidth: metrics.controlMaxWidth }]}
+          />
 
           {onToggleFullscreen ? (
-            <MediaButton onPress={onToggleFullscreen}>
-              <Maximize color="white" size={24} />
-            </MediaButton>
+            <MediaButton
+              icon={FullscreenIcon}
+              label={isFullscreen ? "退出全屏" : "全屏"}
+              badge={isFullscreen ? "已开启" : "进入"}
+              iconSize={metrics.iconSize}
+              labelSize={metrics.labelSize}
+              badgeSize={metrics.badgeSize}
+              buttonStyle={{ paddingVertical: metrics.buttonPaddingVertical }}
+              isSelected={isFullscreen}
+              accessibilityLabel={isFullscreen ? "退出全屏" : "全屏"}
+              onPress={runAction(onToggleFullscreen)}
+              style={[styles.controlItem, { maxWidth: metrics.controlMaxWidth }]}
+            />
           ) : null}
         </View>
       </View>
@@ -146,82 +353,73 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
 const styles = StyleSheet.create({
   controlsOverlay: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: "rgba(0, 0, 0, 0.4)",
+    backgroundColor: "rgba(0, 0, 0, 0.46)",
     justifyContent: "space-between",
-    padding: 20,
   },
   topControls: {
     flexDirection: "row",
-    justifyContent: "space-between",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  titleBlock: {
+    flex: 1,
     alignItems: "center",
   },
   controlTitle: {
-    color: "white",
-    fontSize: 16,
-    fontWeight: "bold",
-    flex: 1,
+    color: "#ffffff",
+    fontWeight: "700",
     textAlign: "center",
-    marginHorizontal: 10,
+  },
+  controlMeta: {
+    color: "#d4dbe1",
+    fontWeight: "500",
+    textAlign: "center",
+    marginTop: 4,
   },
   bottomControlsContainer: {
     width: "100%",
     alignItems: "center",
   },
   bottomControls: {
+    width: "100%",
     flexDirection: "row",
     justifyContent: "center",
-    alignItems: "center",
-    gap: 10,
-    flexWrap: "wrap",
-    marginTop: 15,
+    alignItems: "stretch",
+    flexWrap: "nowrap",
+    marginTop: 8,
+  },
+  controlItem: {
+    flex: 1,
+    minWidth: 0,
   },
   progressBarContainer: {
     width: "100%",
-    height: 8,
     position: "relative",
-    marginTop: 10,
   },
   progressBarBackground: {
     position: "absolute",
     left: 0,
     right: 0,
-    height: 8,
     backgroundColor: "rgba(255, 255, 255, 0.3)",
-    borderRadius: 4,
   },
   progressBarFilled: {
     position: "absolute",
     left: 0,
-    height: 8,
-    backgroundColor: "#fff",
-    borderRadius: 4,
+    backgroundColor: "#00bb5e",
   },
-  progressBarTouchable: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    height: 30,
-    top: -10,
-    zIndex: 10,
-  },
-  controlButton: {
-    padding: 10,
+  timeRow: {
     flexDirection: "row",
-    alignItems: "center",
-  },
-  topRightContainer: {
-    padding: 10,
-    alignItems: "center",
     justifyContent: "center",
-    minWidth: 44, // Match TouchableOpacity default size for alignment
+    alignItems: "center",
+    gap: 6,
+    marginTop: 6,
   },
-  resolutionText: {
-    color: "white",
-    fontSize: 16,
-    fontWeight: "bold",
-    backgroundColor: "rgba(0,0,0,0.5)",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
+  timeText: {
+    color: "#ffffff",
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+  },
+  timeDivider: {
+    color: "rgba(255, 255, 255, 0.65)",
   },
 });

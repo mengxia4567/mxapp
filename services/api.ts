@@ -198,23 +198,38 @@ export class API {
       }
     }
 
-    // 未显式传入 signal 时自带超时：坏网络/错地址不再无限挂起（此前保存与首屏会一直等）
-    const controller = init.signal ? null : new AbortController();
-    const timer = controller ? setTimeout(() => controller.abort(), timeout) : null;
+    // 始终用内部 controller 组合「外部 AbortSignal + 请求超时」：
+    // 外部取消时尽快中止请求，同时保留超时兜底，避免坏网络/错地址无限挂起。
+    const externalSignal = init.signal;
+    const controller = new AbortController();
+    let timedOut = false;
+    const abortFromExternal = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener("abort", abortFromExternal, { once: true });
+      }
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeout);
     let response: Response;
     try {
       response = await fetch(`${this.baseURL}${url}`, {
         ...init,
         headers,
-        ...(controller ? { signal: controller.signal } : {}),
+        signal: controller.signal,
       });
     } catch (error) {
-      if (controller?.signal.aborted) {
+      if (timedOut) {
         throw new Error("TIMEOUT");
       }
       throw error;
     } finally {
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
+      externalSignal?.removeEventListener("abort", abortFromExternal);
     }
 
     if (response.status === 401) {
@@ -670,14 +685,14 @@ export class API {
 
   async searchVideos(
     query: string,
-    options?: { matchTitle?: string; fast?: boolean },
+    options?: { matchTitle?: string; fast?: boolean; signal?: AbortSignal },
   ): Promise<{ results: SearchResult[] }> {
     const params = new URLSearchParams({ q: query });
     if (options?.matchTitle) params.set('matchTitle', options.matchTitle);
     if (options?.fast === true) params.set('fast', '1');
     const url = `/api/search?${params.toString()}`;
     // 全源搜索由服务端逐个源查，耗时远高于普通接口
-    const response = await this._fetch(url, { timeoutMs: 45000 });
+    const response = await this._fetch(url, { timeoutMs: 45000, signal: options?.signal });
     return response.json();
   }
 

@@ -37,6 +37,15 @@ const NAV_ITEMS: NavItem[] = [
   { label: "设置", route: "/settings", icon: Settings },
 ];
 
+/** 窄屏（<760dp）折叠分类入口，仅保留一级导航并等宽铺开，避免溢出。 */
+const NARROW_NAV_ITEMS: NavItem[] = [
+  { label: "首页", route: "/", icon: Home },
+  { label: "搜索", route: "/search", icon: Search },
+  { label: "直播", route: "/live", icon: Radio },
+  { label: "收藏", route: "/favorites", icon: Heart },
+  { label: "设置", route: "/settings", icon: Settings },
+];
+
 const CATEGORY_TITLES = NAV_ITEMS.map((item) => item.categoryTitle).filter(
   (title): title is string => Boolean(title),
 );
@@ -46,11 +55,13 @@ function TvNavItem({
   active,
   onPress,
   compact,
+  narrow,
 }: {
   item: NavItem;
   active: boolean;
   onPress: () => void;
   compact: boolean;
+  narrow: boolean;
 }) {
   const [focused, setFocused] = useState(false);
   const Icon = item.icon;
@@ -65,7 +76,7 @@ function TvNavItem({
       accessibilityState={{ selected: active }}
       accessibilityLabel={item.label}
       style={[
-        compact ? styles.navItemCompact : styles.navItem,
+        narrow ? styles.navItemNarrow : compact ? styles.navItemCompact : styles.navItem,
         active && styles.navItemActive,
         focused && styles.navItemFocused,
       ]}
@@ -79,8 +90,10 @@ function TvNavItem({
         style={[
           styles.navLabel,
           compact && styles.navLabelCompact,
+          narrow && styles.navLabelNarrow,
           (active || focused) && styles.navLabelActive,
         ]}
+        numberOfLines={1}
       >
         {item.label}
       </Text>
@@ -103,7 +116,14 @@ export default function TvTopBar() {
   if (deviceType !== "tv") return null;
 
   const compact = screenWidth < 1400;
+  const narrow = screenWidth < 760;
+  const navItems = narrow ? NARROW_NAV_ITEMS : NAV_ITEMS;
   const safeMargin = Math.max(32, Math.round(screenWidth * 0.05));
+  const paddingHorizontal = narrow
+    ? Math.max(16, Math.round(screenWidth * 0.03))
+    : compact
+      ? Math.max(24, safeMargin)
+      : safeMargin;
   const isCategoryActive = (item: NavItem) => {
     if (pathname !== "/") return false;
     if (item.categoryTitle) return selectedCategory?.title === item.categoryTitle;
@@ -131,20 +151,31 @@ export default function TvTopBar() {
       style={[
         styles.container,
         compact && styles.containerCompact,
-        { paddingHorizontal: compact ? Math.max(24, safeMargin) : safeMargin },
+        narrow && styles.containerNarrow,
+        { paddingHorizontal },
       ]}
     >
-      <View style={[styles.brand, compact && styles.brandCompact]}>
+      <View style={[styles.brand, compact && styles.brandCompact, narrow && styles.brandNarrow]}>
         <View style={[styles.brandMark, compact && styles.brandMarkCompact]} />
-        <Text style={[styles.brandText, compact && styles.brandTextCompact]}>福宝观影</Text>
+        <Text
+          style={[
+            styles.brandText,
+            compact && styles.brandTextCompact,
+            narrow && styles.brandTextNarrow,
+          ]}
+          numberOfLines={1}
+        >
+          福宝观影
+        </Text>
       </View>
-      <View style={[styles.nav, compact && styles.navCompact]}>
-        {NAV_ITEMS.map((item) => (
+      <View style={[styles.nav, compact && styles.navCompact, narrow && styles.navNarrow]}>
+        {navItems.map((item) => (
           <TvNavItem
             key={`${item.label}-${item.route}`}
             item={item}
-            active={isItemActive(item)}
+            active={narrow && item.route === "/" ? pathname === "/" : isItemActive(item)}
             compact={compact}
+            narrow={narrow}
             onPress={() => handleNavPress(item)}
           />
         ))}
@@ -165,13 +196,19 @@ const styles = StyleSheet.create({
   containerCompact: {
     height: 64,
   },
+  containerNarrow: {
+    height: 56,
+  },
   brand: {
     minWidth: 210,
     flexDirection: "row",
     alignItems: "center",
   },
   brandCompact: {
-    minWidth: 122,
+    minWidth: 110,
+  },
+  brandNarrow: {
+    minWidth: 96,
   },
   brandMark: {
     width: 12,
@@ -197,6 +234,9 @@ const styles = StyleSheet.create({
   brandTextCompact: {
     fontSize: 18,
   },
+  brandTextNarrow: {
+    fontSize: 16,
+  },
   nav: {
     flexDirection: "row",
     alignItems: "center",
@@ -204,7 +244,13 @@ const styles = StyleSheet.create({
     marginLeft: 14,
   },
   navCompact: {
-    gap: 3,
+    gap: 2,
+    marginLeft: 8,
+    flexShrink: 1,
+  },
+  navNarrow: {
+    flex: 1,
+    gap: 2,
     marginLeft: 8,
   },
   navItem: {
@@ -219,11 +265,27 @@ const styles = StyleSheet.create({
   },
   navItemCompact: {
     height: 40,
-    paddingHorizontal: 8,
+    paddingHorizontal: 6,
     borderRadius: 8,
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
+    justifyContent: "center",
+    gap: 3,
+    borderWidth: 2,
+    borderColor: "transparent",
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  navItemNarrow: {
+    flex: 1,
+    minWidth: 0,
+    height: 40,
+    paddingHorizontal: 4,
+    borderRadius: 8,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 3,
     borderWidth: 2,
     borderColor: "transparent",
   },
@@ -242,6 +304,9 @@ const styles = StyleSheet.create({
   },
   navLabelCompact: {
     fontSize: 14,
+  },
+  navLabelNarrow: {
+    fontSize: 13,
   },
   navLabelActive: {
     color: "#FFFFFF",

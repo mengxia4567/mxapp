@@ -355,11 +355,21 @@ export default function MobileVodControls({ isFullscreen, onToggleFullscreen, on
           <Text style={styles.failTitle}>播放失败</Text>
           <Text style={styles.failDesc}>所有播放源都不可用，可以重试或手动换源</Text>
           <View style={styles.failRow}>
-            <TouchableOpacity style={styles.failBtn} onPress={retry} accessibilityLabel="重试">
-              <Text style={styles.failBtnTxt}>重试</Text>
+            <TouchableOpacity
+              style={[styles.failBtn, styles.failPrimaryBtn]}
+              onPress={retry}
+              accessibilityRole="button"
+              accessibilityLabel="重试"
+            >
+              <Text style={[styles.failBtnTxt, styles.failPrimaryTxt]}>重试</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.failBtn} onPress={() => setShowSourceModal(true)} accessibilityLabel="换源">
-              <Text style={styles.failBtnTxt}>换源</Text>
+            <TouchableOpacity
+              style={[styles.failBtn, styles.failSecondaryBtn]}
+              onPress={() => setShowSourceModal(true)}
+              accessibilityRole="button"
+              accessibilityLabel="换源"
+            >
+              <Text style={[styles.failBtnTxt, styles.failSecondaryTxt]}>换源</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -465,11 +475,15 @@ export default function MobileVodControls({ isFullscreen, onToggleFullscreen, on
                 <Layers size={22} color="#fff" />
               </BarBtn>
               <BarBtn
-                label={vodPath === "proxy" ? "线路·代理" : "线路·直连"}
+                label={vodPath === "proxy" ? "代理" : "直连"}
+                accessibilityLabel={`播放线路，当前${vodPath === "proxy" ? "代理" : "直连"}，按下切换`}
                 onPress={act(() => setVodPath(vodPath === "proxy" ? "direct" : "proxy"))}
               >
                 <Wifi size={22} color="#fff" />
               </BarBtn>
+            </View>
+
+            <View style={styles.btnRow}>
               <BarBtn
                 label="下一集"
                 disabled={!hasNext}
@@ -500,11 +514,13 @@ function BarBtn({
   label,
   onPress,
   disabled,
+  accessibilityLabel,
   children,
 }: {
   label: string;
   onPress: () => void;
   disabled?: boolean;
+  accessibilityLabel?: string;
   children: React.ReactNode;
 }) {
   return (
@@ -513,7 +529,9 @@ function BarBtn({
       onPress={onPress}
       disabled={disabled}
       activeOpacity={0.7}
-      accessibilityLabel={label}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityState={{ disabled: Boolean(disabled) }}
     >
       {children}
       <Text style={[styles.btnTxt, disabled && { color: "#666" }]} numberOfLines={1}>
@@ -576,7 +594,7 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     backgroundColor: "rgba(0, 187, 94, 0.9)",
   },
-  skipIntroTxt: { color: "#fff", fontSize: 12, fontWeight: "600" },
+  skipIntroTxt: { color: "#04130b", fontSize: 12, fontWeight: "700" },
   seekRow: { flexDirection: "row", alignItems: "center" },
   time: { color: "#fff", fontSize: 12, width: 52, textAlign: "center" },
   trackHit: { flex: 1, height: 36, justifyContent: "center" },
@@ -622,18 +640,45 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24,
   },
   failTitle: { color: "#fff", fontSize: 20, fontWeight: "700" },
-  failDesc: { color: "#B9BBC1", fontSize: 13, marginTop: 8, textAlign: "center" },
-  failRow: { flexDirection: "row", gap: 16, marginTop: 20 },
-  failBtn: { minWidth: 96, paddingVertical: 10, borderRadius: 8, backgroundColor: "#00bb5e", alignItems: "center" },
-  failBtnTxt: { color: "#fff", fontSize: 15, fontWeight: "600" },
+  failDesc: { color: "#B9BBC1", fontSize: 14, marginTop: 8, textAlign: "center" },
+  failRow: { flexDirection: "row", gap: 14, marginTop: 20 },
+  failBtn: {
+    minWidth: 108,
+    minHeight: 48,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1,
+  },
+  failPrimaryBtn: {
+    backgroundColor: "#00bb5e",
+    borderColor: "#00bb5e",
+  },
+  failSecondaryBtn: {
+    backgroundColor: "rgba(255,255,255,0.08)",
+    borderColor: "rgba(255,255,255,0.35)",
+  },
+  failBtnTxt: { fontSize: 15, fontWeight: "700" },
+  failPrimaryTxt: { color: "#04130b" },
+  failSecondaryTxt: { color: "#ffffff", fontWeight: "600" },
   btnRow: {
     flexDirection: "row",
-    flexWrap: "wrap",
-    justifyContent: "center",
-    columnGap: 14,
-    rowGap: 4,
-    marginTop: 4,
+    justifyContent: "space-between",
+    columnGap: 8,
+    marginTop: 8,
   },
-  btn: { alignItems: "center", minWidth: 52, paddingVertical: 4 },
-  btnTxt: { color: "#fff", fontSize: 11, marginTop: 2 },
+  btn: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 52,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 4,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: "rgba(255,255,255,0.06)",
+  },
+  btnTxt: { color: "#fff", fontSize: 12, fontWeight: "600", marginTop: 3, lineHeight: 16 },
 });

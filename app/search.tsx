@@ -38,6 +38,7 @@ import {
   applyProbedResolution,
   mergeSearchResults,
   overlayKnownResolutions,
+  pruneProbeStateForGroups,
   selectResolutionProbeTargets,
   type ResolutionProbeTarget,
 } from "@/utils/searchResolution";
@@ -76,11 +77,12 @@ export default function SearchScreen() {
   const requestIdRef = useRef(0);
   const lastSubmittedTermRef = useRef("");
   const mountedRef = useRef(true);
-  const probeAbortControllerRef = useRef<AbortController | null>(null);
+  const searchAbortControllerRef = useRef<AbortController | null>(null);
   const probeSessionRef = useRef<ResolutionProbeSession | null>(null);
   const probedGroupKeysRef = useRef<Set<string>>(new Set());
   const resolutionByGroupKeyRef = useRef<Map<string, string>>(new Map());
   const focusedFirstCardForSearchRef = useRef(false);
+  const firstGroupKeyRef = useRef<string | null>(null);
 
   const { showModal: showRemoteModal, lastMessage, targetPage, clearMessage } = useRemoteControlStore();
   const { remoteInputEnabled } = useSettingsStore();
@@ -121,8 +123,8 @@ export default function SearchScreen() {
     return () => {
       mountedRef.current = false;
       requestIdRef.current += 1;
-      probeAbortControllerRef.current?.abort();
-      probeAbortControllerRef.current = null;
+      searchAbortControllerRef.current?.abort();
+      searchAbortControllerRef.current = null;
       probeSessionRef.current = null;
     };
   }, []);
@@ -221,6 +223,23 @@ export default function SearchScreen() {
     session: ResolutionProbeSession,
     phase: "fast" | "full",
   ) => {
+    if (phase === "full") {
+      const pruned = pruneProbeStateForGroups(
+        nextGroups,
+        probedGroupKeysRef.current,
+        session.queue,
+      );
+      probedGroupKeysRef.current = pruned.probedKeys;
+      session.queue = pruned.queue;
+      setProbingResolutionKeys((prev) => {
+        const next = new Set<string>();
+        prev.forEach((key) => {
+          if (pruned.activeKeys.has(key)) next.add(key);
+        });
+        return next;
+      });
+    }
+
     setGroups(nextGroups);
     enqueueResolutionProbes(nextGroups, session);
 
@@ -234,10 +253,19 @@ export default function SearchScreen() {
       setLoading(false);
     }
 
-    if (isTV && nextGroups.length > 0 && !focusedFirstCardForSearchRef.current) {
-      focusedFirstCardForSearchRef.current = true;
-      setTvPreferredFocusKey(nextGroups[0].key);
-      setFocusFirstCardTick((tick) => tick + 1);
+    const firstKey = nextGroups[0]?.key ?? null;
+    const previousFirstKey = firstGroupKeyRef.current;
+    firstGroupKeyRef.current = firstKey;
+
+    if (isTV && firstKey) {
+      const needsInitialFocus = !focusedFirstCardForSearchRef.current;
+      const firstKeyChanged =
+        phase === "full" && previousFirstKey !== null && previousFirstKey !== firstKey;
+      if (needsInitialFocus || firstKeyChanged) {
+        focusedFirstCardForSearchRef.current = true;
+        setTvPreferredFocusKey(firstKey);
+        setFocusFirstCardTick((tick) => tick + 1);
+      }
     }
   };
 
@@ -245,12 +273,13 @@ export default function SearchScreen() {
     const term = (typeof searchText === "string" ? searchText : keyword).trim();
     const requestId = ++requestIdRef.current;
 
-    probeAbortControllerRef.current?.abort();
-    probeAbortControllerRef.current = null;
+    searchAbortControllerRef.current?.abort();
+    searchAbortControllerRef.current = null;
     probeSessionRef.current = null;
     probedGroupKeysRef.current = new Set();
     resolutionByGroupKeyRef.current = new Map();
     setProbingResolutionKeys(new Set());
+    firstGroupKeyRef.current = null;
 
     if (!term) {
       lastSubmittedTermRef.current = "";
@@ -280,7 +309,7 @@ export default function SearchScreen() {
     setTvPreferredFocusKey(null);
 
     const controller = new AbortController();
-    probeAbortControllerRef.current = controller;
+    searchAbortControllerRef.current = controller;
     const probeSession: ResolutionProbeSession = {
       requestId,
       signal: controller.signal,
@@ -296,7 +325,10 @@ export default function SearchScreen() {
     try {
       // Stage 1: show fast grouped results as soon as they arrive.
       try {
-        const fastResponse = await api.searchVideos(term, { fast: true });
+        const fastResponse = await api.searchVideos(term, {
+          fast: true,
+          signal: controller.signal,
+        });
         if (!isCurrent()) return;
 
         fastResults = Array.isArray(fastResponse?.results) ? fastResponse.results : [];
@@ -317,7 +349,7 @@ export default function SearchScreen() {
 
       // Stage 2: request full aggregation in the background, preserving fast-only results.
       try {
-        const fullResponse = await api.searchVideos(term);
+        const fullResponse = await api.searchVideos(term, { signal: controller.signal });
         if (!isCurrent()) return;
 
         const fullResults = Array.isArray(fullResponse?.results) ? fullResponse.results : [];
@@ -370,7 +402,7 @@ export default function SearchScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastMessage, targetPage]);
 
-  // 新查询首次展示结果时把 TV 焦点落到第一张卡片，后台聚合/补清晰度不重复抢焦点。
+  // 新查询首次展示结果时聚焦首卡；后台补清晰度不抢焦点，仅当 full 聚合导致首卡 key 变化时恢复焦点。
   useEffect(() => {
     if (!isTV || focusFirstCardTick === 0) return;
 

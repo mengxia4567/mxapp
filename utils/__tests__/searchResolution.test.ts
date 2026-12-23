@@ -5,6 +5,7 @@ import {
   getGroupProbeUrl,
   mergeSearchResults,
   overlayKnownResolutions,
+  pruneProbeStateForGroups,
   selectResolutionProbeTargets,
 } from "../searchResolution";
 
@@ -43,24 +44,34 @@ const makeGroup = (key: string, overrides: Partial<MediaGroup> = {}): MediaGroup
 });
 
 describe("searchResolution", () => {
-  it("merges full and fast results deduped by source + id without losing fast-only entries", () => {
+  it("keeps fast order as a stable prefix while full updates matching entries and appends new ones", () => {
     const full = [
-      makeResult({ source: "a", id: 1, title: "Dune (full)" }),
       makeResult({ source: "b", id: 2, title: "Dune" }),
+      makeResult({ source: "a", id: 1, title: "Dune (full)" }),
+      makeResult({ source: "d", id: 4, title: "Dune (full-only)" }),
     ];
     const fast = [
-      makeResult({ source: "a", id: 1, title: "Dune (fast)" }),
       makeResult({ source: "c", id: 3, title: "Dune" }),
+      makeResult({ source: "a", id: 1, title: "Dune (fast)" }),
       makeResult({ source: "c", id: 3, title: "Dune duplicate" }),
     ];
 
     const merged = mergeSearchResults(full, fast);
 
     expect(merged.map((result) => `${result.source}-${result.id}-${result.title}`)).toEqual([
+      "c-3-Dune",
       "a-1-Dune (full)",
       "b-2-Dune",
-      "c-3-Dune",
+      "d-4-Dune (full-only)",
     ]);
+  });
+
+  it("keeps fast entries when full is empty and appends full-only entries when fast is empty", () => {
+    const fast = [makeResult({ source: "fast", id: 1, title: "Dune" })];
+    const full = [makeResult({ source: "full", id: 2, title: "Dune" })];
+
+    expect(mergeSearchResults([], fast).map((result) => result.source)).toEqual(["fast"]);
+    expect(mergeSearchResults(full, []).map((result) => result.source)).toEqual(["full"]);
   });
 
   it("regroups merged raw results and keeps fast-only sources", () => {
@@ -133,5 +144,21 @@ describe("searchResolution", () => {
 
     expect(unchanged.find((group) => group.key === "a")?.resolution).toBe("1080p");
     expect(unchanged.find((group) => group.key === "b")?.resolution).toBe("720p");
+  });
+
+  it("prunes probe bookkeeping for groups that disappeared after full regrouping", () => {
+    const groups = [makeGroup("a"), makeGroup("b")];
+    const probed = new Set(["a", "stale"]);
+    const queue = [
+      { key: "a", url: "https://example.com/a.m3u8" },
+      { key: "stale", url: "https://example.com/stale.m3u8" },
+      { key: "b", url: "https://example.com/b.m3u8" },
+    ];
+
+    const pruned = pruneProbeStateForGroups(groups, probed, queue);
+
+    expect(Array.from(pruned.activeKeys).sort()).toEqual(["a", "b"]);
+    expect(Array.from(pruned.probedKeys)).toEqual(["a"]);
+    expect(pruned.queue.map((target) => target.key)).toEqual(["a", "b"]);
   });
 });

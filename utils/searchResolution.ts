@@ -11,30 +11,67 @@ const resultKey = (result: SearchResult): string =>
 
 /**
  * Merge the authoritative full result set with optimistic fast results.
- * Results are deduped by source + id; full entries win, while fast-only entries
- * are appended so a narrower or incomplete full response never drops them.
+ * Fast entries keep their original order as a stable prefix so the first card
+ * does not jump when the full response arrives. Entries with the same
+ * source + id are updated in place with the full payload, and full-only
+ * entries are appended at the end.
  */
 export function mergeSearchResults(
   fullResults: SearchResult[] | null | undefined,
   fastResults: SearchResult[] | null | undefined,
 ): SearchResult[] {
+  const fullByKey = new Map<string, SearchResult>();
+  if (Array.isArray(fullResults)) {
+    for (const result of fullResults) {
+      if (!result) continue;
+      const key = resultKey(result);
+      if (!fullByKey.has(key)) {
+        fullByKey.set(key, result);
+      }
+    }
+  }
+
   const merged: SearchResult[] = [];
   const seen = new Set<string>();
 
-  const append = (results: SearchResult[] | null | undefined) => {
-    if (!Array.isArray(results)) return;
-    for (const result of results) {
+  if (Array.isArray(fastResults)) {
+    for (const result of fastResults) {
+      if (!result) continue;
+      const key = resultKey(result);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(fullByKey.get(key) ?? result);
+    }
+  }
+
+  if (Array.isArray(fullResults)) {
+    for (const result of fullResults) {
       if (!result) continue;
       const key = resultKey(result);
       if (seen.has(key)) continue;
       seen.add(key);
       merged.push(result);
     }
-  };
+  }
 
-  append(fullResults);
-  append(fastResults);
   return merged;
+}
+
+/**
+ * Drop probe bookkeeping for groups that disappeared after regrouping so the
+ * resolution probe budget is spent on the current result set.
+ */
+export function pruneProbeStateForGroups(
+  groups: MediaGroup[],
+  probedKeys: ReadonlySet<string>,
+  queue: readonly ResolutionProbeTarget[],
+): { activeKeys: Set<string>; probedKeys: Set<string>; queue: ResolutionProbeTarget[] } {
+  const activeKeys = new Set(groups.map((group) => group.key));
+  return {
+    activeKeys,
+    probedKeys: new Set(Array.from(probedKeys).filter((key) => activeKeys.has(key))),
+    queue: queue.filter((target) => activeKeys.has(target.key)),
+  };
 }
 
 /** Return the first playable episode URL from a group's sources, if present. */
