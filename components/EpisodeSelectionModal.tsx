@@ -62,7 +62,7 @@ export const EpisodeSelectionModal: React.FC<EpisodeSelectionModalProps> = () =>
     <Modal visible={showEpisodeModal} transparent animationType="slide" onRequestClose={onClose}>
       <View style={[styles.backdrop, isMobile ? styles.backdropMobile : styles.backdropSide]}>
         <Pressable
-          style={StyleSheet.absoluteFill}
+          style={() => StyleSheet.absoluteFill}
           onPress={onClose}
           accessibilityRole="button"
           accessibilityLabel="关闭选集"

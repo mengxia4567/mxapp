@@ -280,9 +280,9 @@ export const APIConfigSection = forwardRef<APIConfigSectionRef, APIConfigSection
               onFocus={() => setIsTestFocused(true)}
               onBlur={() => setIsTestFocused(false)}
               onPress={handleTestConnection}
-              style={[
+              style={({ focused }) => [
                 styles.testButton,
-                isTestFocused && styles.testButtonFocused,
+                (isTestFocused || focused) && styles.testButtonFocused,
                 isTesting && styles.testButtonDisabled,
               ]}
             >

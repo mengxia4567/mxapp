@@ -53,7 +53,7 @@ export const SpeedSelectionModal: React.FC = () => {
     <Modal visible={showSpeedModal} transparent animationType="slide" onRequestClose={onClose}>
       <View style={[styles.backdrop, isMobile ? styles.backdropMobile : styles.backdropSide]}>
         <Pressable
-          style={StyleSheet.absoluteFill}
+          style={() => StyleSheet.absoluteFill}
           onPress={onClose}
           accessibilityRole="button"
           accessibilityLabel="关闭倍速选择"

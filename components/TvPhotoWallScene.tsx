@@ -159,7 +159,7 @@ export default function TvPhotoWallScene({
       </Animated.View>
       <Animated.Text style={[styles.hint, hintStyle]}>{SKIP_HINT}</Animated.Text>
       <Pressable
-        style={StyleSheet.absoluteFill}
+        style={() => StyleSheet.absoluteFill}
         onPress={skip}
         focusable
         {...(Platform.isTV ? { hasTVPreferredFocus: true } : {})}

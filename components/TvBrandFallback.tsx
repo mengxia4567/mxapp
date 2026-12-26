@@ -47,7 +47,7 @@ export default function TvBrandFallback({
       <Text style={styles.hint}>按确认键跳过</Text>
       {onSkip ? (
         <Pressable
-          style={[StyleSheet.absoluteFill, styles.skipTarget]}
+          style={() => [StyleSheet.absoluteFill, styles.skipTarget]}
           onPress={onSkip}
           focusable
           accessibilityRole="button"

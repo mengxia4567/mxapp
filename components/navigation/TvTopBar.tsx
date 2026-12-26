@@ -75,10 +75,10 @@ function TvNavItem({
       accessibilityRole="button"
       accessibilityState={{ selected: active }}
       accessibilityLabel={item.label}
-      style={[
+      style={({ focused: isPressableFocused }) => [
         narrow ? styles.navItemNarrow : compact ? styles.navItemCompact : styles.navItem,
         active && styles.navItemActive,
-        focused && styles.navItemFocused,
+        (focused || isPressableFocused) && styles.navItemFocused,
       ]}
     >
       <View
