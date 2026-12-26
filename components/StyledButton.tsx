@@ -34,6 +34,7 @@ interface StyledButtonProps extends PressableProps {
   style?: StyleProp<ViewStyle>;
   buttonStyle?: StyleProp<ViewStyle>;
   textStyle?: StyleProp<TextStyle>;
+  focusScale?: number;
 }
 
 const variantStyles = {
@@ -136,10 +137,16 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
+    alignSelf: "stretch",
+    minWidth: 0,
+    maxWidth: "100%",
   },
   pressedButton: {
     opacity: 0.82,
     transform: [{ scale: 0.98 }],
+  },
+  pressedButtonTv: {
+    opacity: 0.82,
   },
   disabledButton: {
     opacity: 0.45,
@@ -148,6 +155,10 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: "500",
     color: colors.text,
+  },
+  textShrink: {
+    flexShrink: 1,
+    minWidth: 0,
   },
 });
 
@@ -161,6 +172,7 @@ export const StyledButton = forwardRef<View, StyledButtonProps>(
       style,
       buttonStyle,
       textStyle,
+      focusScale = 1.1,
       onFocus,
       onBlur,
       accessibilityRole,
@@ -171,7 +183,7 @@ export const StyledButton = forwardRef<View, StyledButtonProps>(
     ref,
   ) => {
     const [isFocused, setIsFocused] = React.useState(false);
-    const animationStyle = useButtonAnimation(isFocused);
+    const animationStyle = useButtonAnimation(isFocused, focusScale);
     const deviceType = useResponsiveLayout().deviceType;
     const variantStyle = variantStyles[variant];
 
@@ -204,7 +216,7 @@ export const StyledButton = forwardRef<View, StyledButtonProps>(
             variantStyle.button,
             buttonStyle,
             isSelected && variantStyle.selectedButton,
-            pressed && styles.pressedButton,
+            pressed && (Platform.isTV || deviceType === "tv" ? styles.pressedButtonTv : styles.pressedButton),
             focused && variantStyle.focusedButton,
             focused && isSelected && variantStyle.selectedFocusedButton,
             disabled && styles.disabledButton,
@@ -214,6 +226,7 @@ export const StyledButton = forwardRef<View, StyledButtonProps>(
             <ThemedText
               style={[
                 styles.text,
+                styles.textShrink,
                 variantStyle.text,
                 isSelected && variantStyle.selectedText,
                 isFocused && !isSelected && variantStyle.focusedText,

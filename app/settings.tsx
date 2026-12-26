@@ -2,12 +2,14 @@ import React, { useState, useEffect, useRef } from "react";
 import { View, StyleSheet, Alert, Platform } from "react-native";
 import { useTVEventHandler } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useFocusEffect } from "expo-router";
 import { ThemedText } from "@/components/ThemedText";
 import { ThemedView } from "@/components/ThemedView";
 import { StyledButton } from "@/components/StyledButton";
 import { useThemeColor } from "@/hooks/useThemeColor";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useRemoteControlStore } from "@/stores/remoteControlStore";
+import { useUpdateStore } from "@/stores/updateStore";
 import { APIConfigSection } from "@/components/settings/APIConfigSection";
 import { VodProxySection, VodProxySectionRef } from "@/components/settings/VodProxySection";
 import { LiveStreamSection } from "@/components/settings/LiveStreamSection";
@@ -47,6 +49,7 @@ export default function SettingsScreen() {
     setM3uUrl,
   } = useSettingsStore();
   const { lastMessage, targetPage, clearMessage } = useRemoteControlStore();
+  const showUpdateModal = useUpdateStore((state) => state.showUpdateModal);
   const backgroundColor = useThemeColor({}, "background");
   const insets = useSafeAreaInsets();
 
@@ -59,6 +62,14 @@ export default function SettingsScreen() {
   const [isLoading, setIsLoading] = useState(false);
   const [currentFocusIndex, setCurrentFocusIndex] = useState(0);
   const [currentSection, setCurrentSection] = useState<string | null>(null);
+  const [isScreenFocused, setIsScreenFocused] = useState(true);
+
+  useFocusEffect(
+    React.useCallback(() => {
+      setIsScreenFocused(true);
+      return () => setIsScreenFocused(false);
+    }, []),
+  );
 
   const saveButtonRef = useRef<any>(null);
   const apiSectionRef = useRef<any>(null);
@@ -236,7 +247,7 @@ export default function SettingsScreen() {
   // TV遥控器事件处理 - 仅在TV设备上启用
   const handleTVEvent = React.useCallback(
     (event: any) => {
-      if (deviceType !== "tv") return;
+      if (deviceType !== "tv" || !isScreenFocused || showUpdateModal) return;
 
       if (event.eventType === "down") {
         const nextIndex = Math.min(currentFocusIndex + 1, sections.length);
@@ -249,10 +260,12 @@ export default function SettingsScreen() {
         setCurrentFocusIndex(prevIndex);
       }
     },
-    [currentFocusIndex, sections.length, deviceType],
+    [currentFocusIndex, sections.length, deviceType, isScreenFocused, showUpdateModal],
   );
 
-  useTVEventHandler(deviceType === "tv" ? handleTVEvent : () => {});
+  useTVEventHandler(
+    deviceType === "tv" && isScreenFocused && !showUpdateModal ? handleTVEvent : () => {},
+  );
 
   // 动态样式
   const dynamicStyles = createResponsiveStyles(deviceType, spacing, insets);

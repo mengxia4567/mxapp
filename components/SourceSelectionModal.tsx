@@ -1,5 +1,5 @@
 import React from "react";
-import { FlatList, Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Check, X } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyledButton } from "./StyledButton";
@@ -25,11 +25,18 @@ export const SourceSelectionModal: React.FC = () => {
   const insets = useSafeAreaInsets();
 
   const isMobile = deviceType === "mobile";
-  const panelWidth = isMobile ? screenWidth : Math.min(screenWidth, 620);
+  const isTV = deviceType === "tv";
+  const panelWidth = isMobile ? screenWidth : Math.min(screenWidth, isTV ? 720 : 620);
   const panelMaxHeight = isMobile
     ? Math.min(screenHeight * 0.86, 680)
     : Math.min(screenHeight * 0.9, 760);
   const horizontalPadding = isMobile ? 16 : 20;
+  const sheetHorizontalBorder = isMobile ? 2 : 1;
+  const itemWidth = Math.max(
+    0,
+    panelWidth - horizontalPadding * 2 - sheetHorizontalBorder,
+  );
+  const listMaxHeight = Math.max(180, panelMaxHeight - 96);
 
   const onSelectSource = (index: number) => {
     const newDetail = searchResults[index];
@@ -59,7 +66,6 @@ export const SourceSelectionModal: React.FC = () => {
 
       setDetail(newDetail);
 
-      // Reload the video with the new source, preserving current position
       const currentPosition = status?.isLoaded ? status.positionMillis : undefined;
       loadVideo({
         source: newDetail.source,
@@ -118,66 +124,72 @@ export const SourceSelectionModal: React.FC = () => {
             </StyledButton>
           </View>
 
-          <FlatList
-            style={styles.list}
-            data={searchResults}
+          <ScrollView
+            style={[styles.list, { maxHeight: listMaxHeight }]}
             contentContainerStyle={styles.sourceList}
-            keyExtractor={(item, index) => `source-${item.source}-${index}`}
-            ListEmptyComponent={<Text style={styles.emptyText}>暂无可选播放源</Text>}
-            renderItem={({ item, index }) => {
-              const isCurrentSource = detail?.source === item.source;
-              const episodeCount = Array.isArray(item.episodes) ? item.episodes.length : 0;
-              const path = isCurrentSource ? vodPath : item.path;
-              const pathLabel =
-                path === "direct" ? "直连" : path === "proxy" ? "代理" : "自动线路";
-              const meta = [
-                item.resolution || "清晰度未知",
-                episodeCount > 0 ? `${episodeCount} 集` : "暂无剧集",
-                pathLabel,
-              ].join(" · ");
+            showsVerticalScrollIndicator={!isTV}
+          >
+            {searchResults.length === 0 ? (
+              <Text style={styles.emptyText}>暂无可选播放源</Text>
+            ) : (
+              searchResults.map((item, index) => {
+                const isCurrentSource = detail?.source === item.source;
+                const episodeCount = Array.isArray(item.episodes) ? item.episodes.length : 0;
+                const path = isCurrentSource ? vodPath : item.path;
+                const pathLabel =
+                  path === "direct" ? "直连" : path === "proxy" ? "代理" : "自动线路";
+                const meta = [
+                  item.resolution || "清晰度未知",
+                  episodeCount > 0 ? `${episodeCount} 集` : "暂无剧集",
+                  pathLabel,
+                ].join(" · ");
 
-              return (
-                <StyledButton
-                  onPress={() => onSelectSource(index)}
-                  isSelected={isCurrentSource}
-                  hasTVPreferredFocus={isCurrentSource}
-                  accessibilityLabel={`${item.source_name}，${meta}${isCurrentSource ? "，当前播放源" : ""}`}
-                  style={styles.sourceItem}
-                  buttonStyle={[
-                    styles.sourceButton,
-                    isMobile && styles.sourceButtonMobile,
-                  ]}
-                >
-                  <View style={styles.sourceItemInner}>
-                    <View style={styles.sourceHeader}>
+                return (
+                  <StyledButton
+                    key={`source-${item.source}-${index}`}
+                    onPress={() => onSelectSource(index)}
+                    isSelected={isCurrentSource}
+                    hasTVPreferredFocus={isCurrentSource}
+                    focusScale={1}
+                    accessibilityLabel={`${item.source_name}，${meta}${isCurrentSource ? "，当前播放源" : ""}`}
+                    style={[styles.sourceItem, { width: itemWidth }]}
+                    buttonStyle={[
+                      styles.sourceButton,
+                      isMobile && styles.sourceButtonMobile,
+                    ]}
+                  >
+                    <View style={styles.sourceItemInner}>
+                      <View style={styles.sourceHeader}>
+                        <Text
+                          style={[
+                            styles.sourceName,
+                            isMobile && styles.sourceNameMobile,
+                            isTV && styles.sourceNameTV,
+                            isCurrentSource && styles.selectedText,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {item.source_name}
+                        </Text>
+                        {isCurrentSource ? (
+                          <View style={styles.currentBadge}>
+                            <Check size={14} color="#04130b" strokeWidth={3} />
+                            <Text style={styles.currentBadgeText}>当前</Text>
+                          </View>
+                        ) : null}
+                      </View>
                       <Text
-                        style={[
-                          styles.sourceName,
-                          isMobile && styles.sourceNameMobile,
-                          isCurrentSource && styles.selectedText,
-                        ]}
-                        numberOfLines={1}
+                        style={[styles.sourceMeta, isCurrentSource && styles.selectedMetaText]}
+                        numberOfLines={2}
                       >
-                        {item.source_name}
+                        {meta}
                       </Text>
-                      {isCurrentSource ? (
-                        <View style={styles.currentBadge}>
-                          <Check size={14} color="#04130b" strokeWidth={3} />
-                          <Text style={styles.currentBadgeText}>当前</Text>
-                        </View>
-                      ) : null}
                     </View>
-                    <Text
-                      style={[styles.sourceMeta, isCurrentSource && styles.selectedMetaText]}
-                      numberOfLines={2}
-                    >
-                      {meta}
-                    </Text>
-                  </View>
-                </StyledButton>
-              );
-            }}
-          />
+                  </StyledButton>
+                );
+              })
+            )}
+          </ScrollView>
         </View>
       </View>
     </Modal>
@@ -221,6 +233,7 @@ const styles = StyleSheet.create({
   },
   headerText: {
     flex: 1,
+    minWidth: 0,
   },
   modalTitle: {
     color: "#ffffff",
@@ -271,21 +284,27 @@ const styles = StyleSheet.create({
   },
   sourceItemInner: {
     width: "100%",
+    minWidth: 0,
   },
   sourceHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 10,
+    minWidth: 0,
   },
   sourceName: {
     flex: 1,
+    minWidth: 0,
     color: "#ffffff",
     fontSize: 15,
     fontWeight: "600",
   },
   sourceNameMobile: {
     fontSize: 16,
+  },
+  sourceNameTV: {
+    fontSize: 18,
   },
   sourceMeta: {
     color: "#b8c0c8",
@@ -302,6 +321,7 @@ const styles = StyleSheet.create({
   currentBadge: {
     flexDirection: "row",
     alignItems: "center",
+    flexShrink: 0,
     gap: 4,
     paddingHorizontal: 8,
     paddingVertical: 3,

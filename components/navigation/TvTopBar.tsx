@@ -81,22 +81,27 @@ function TvNavItem({
         focused && styles.navItemFocused,
       ]}
     >
-      <Icon
-        size={compact ? 16 : 22}
-        color={active || focused ? "#FFFFFF" : "#A6B2AC"}
-        strokeWidth={active ? 2.4 : 1.9}
-      />
-      <Text
-        style={[
-          styles.navLabel,
-          compact && styles.navLabelCompact,
-          narrow && styles.navLabelNarrow,
-          (active || focused) && styles.navLabelActive,
-        ]}
-        numberOfLines={1}
+      <View
+        pointerEvents="none"
+        style={[styles.navItemContent, compact && styles.navItemContentCompact]}
       >
-        {item.label}
-      </Text>
+        <Icon
+          size={compact ? 16 : 22}
+          color={active || focused ? "#FFFFFF" : "#A6B2AC"}
+          strokeWidth={active ? 2.4 : 1.9}
+        />
+        <Text
+          style={[
+            styles.navLabel,
+            compact && styles.navLabelCompact,
+            narrow && styles.navLabelNarrow,
+            (active || focused) && styles.navLabelActive,
+          ]}
+          numberOfLines={1}
+        >
+          {item.label}
+        </Text>
+      </View>
     </Pressable>
   );
 }
@@ -238,6 +243,8 @@ const styles = StyleSheet.create({
     fontSize: 16,
   },
   nav: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
     gap: 7,
@@ -247,6 +254,17 @@ const styles = StyleSheet.create({
     gap: 2,
     marginLeft: 8,
     flexShrink: 1,
+  },
+  navItemContent: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    minWidth: 0,
+    maxWidth: "100%",
+  },
+  navItemContentCompact: {
+    gap: 3,
   },
   navNarrow: {
     flex: 1,

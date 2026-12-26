@@ -132,8 +132,9 @@ const LoginModal = () => {
     passwordInputRef.current?.focus();
   };
 
-  // TV 遥控器：上/下 在用户名与密码输入框之间切换
+  // TV 遥控器：上/下 在用户名与密码输入框之间切换。弹窗关闭后不得继续抢焦点。
   useTVEventHandler((event: any) => {
+    if (!isLoginModalVisible || isSettingsPage) return;
     if (event.eventType === "down" && focusedField === "user") {
       passwordInputRef.current?.focus();
     } else if (event.eventType === "up" && focusedField === "pass") {

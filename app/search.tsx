@@ -9,9 +9,10 @@ import {
   TextInput,
   TouchableOpacity,
   View,
+  useTVEventHandler,
 } from "react-native";
 import type { NativeScrollEvent, NativeSyntheticEvent } from "react-native";
-import { usePathname, useRouter } from "expo-router";
+import { useFocusEffect, usePathname, useRouter } from "expo-router";
 import { ChevronDown, QrCode, RefreshCw, Search } from "lucide-react-native";
 import { ThemedView } from "@/components/ThemedView";
 import { ThemedText } from "@/components/ThemedText";
@@ -66,6 +67,7 @@ export default function SearchScreen() {
   const [error, setError] = useState<string | null>(null);
   const [lastSubmittedTerm, setLastSubmittedTerm] = useState("");
   const [isInputFocused, setIsInputFocused] = useState(false);
+  const [isScreenFocused, setIsScreenFocused] = useState(true);
   const [isRefining, setIsRefining] = useState(false);
   const [refineFailed, setRefineFailed] = useState(false);
   const [visibleCount, setVisibleCount] = useState(SEARCH_PAGE_SIZE);
@@ -91,6 +93,13 @@ export default function SearchScreen() {
 
   // 返回键：回首页，而不是直接退出应用（搜索页是顶层导航栈底）
   useBackToHome();
+
+  useFocusEffect(
+    useCallback(() => {
+      setIsScreenFocused(true);
+      return () => setIsScreenFocused(false);
+    }, []),
+  );
 
   const responsiveConfig = useResponsiveLayout();
   const commonStyles = getCommonResponsiveStyles(responsiveConfig);
@@ -257,7 +266,7 @@ export default function SearchScreen() {
     const previousFirstKey = firstGroupKeyRef.current;
     firstGroupKeyRef.current = firstKey;
 
-    if (isTV && firstKey) {
+    if (isTV && isScreenFocused && firstKey) {
       const needsInitialFocus = !focusedFirstCardForSearchRef.current;
       const firstKeyChanged =
         phase === "full" && previousFirstKey !== null && previousFirstKey !== firstKey;
@@ -404,7 +413,7 @@ export default function SearchScreen() {
 
   // 新查询首次展示结果时聚焦首卡；后台补清晰度不抢焦点，仅当 full 聚合导致首卡 key 变化时恢复焦点。
   useEffect(() => {
-    if (!isTV || focusFirstCardTick === 0) return;
+    if (!isTV || !isScreenFocused || focusFirstCardTick === 0) return;
 
     let timer: ReturnType<typeof setTimeout> | null = null;
     const raf = requestAnimationFrame(() => {
@@ -418,7 +427,7 @@ export default function SearchScreen() {
       cancelAnimationFrame(raf);
       if (timer) clearTimeout(timer);
     };
-  }, [isTV, focusFirstCardTick]);
+  }, [isTV, isScreenFocused, focusFirstCardTick]);
 
   const visibleGroups = useMemo(
     () => groups.slice(0, visibleCount),
@@ -477,6 +486,15 @@ export default function SearchScreen() {
       void handleSearch(term);
     }
   };
+
+  useTVEventHandler((event) => {
+    if (!isTV || !isScreenFocused || event.eventType !== "select" || !isInputFocused) return;
+    if (keyword.trim()) {
+      void handleSearch();
+    } else {
+      textInputRef.current?.focus();
+    }
+  });
 
   const handleQrPress = () => {
     if (!remoteInputEnabled) {
@@ -584,7 +602,7 @@ export default function SearchScreen() {
                     posterHeight={posterHeight}
                     isTV={isTV}
                     hasTVPreferredFocus={
-                      isTV && index === 0 && tvPreferredFocusKey === group.key
+                      isTV && isScreenFocused && index === 0 && tvPreferredFocusKey === group.key
                     }
                     resolutionPending={
                       probingResolutionKeys.has(group.key) && !group.resolution
@@ -622,11 +640,16 @@ export default function SearchScreen() {
     <ThemedView style={[commonStyles.container, dynamicStyles.container]}>
       <View style={dynamicStyles.searchContainer}>
         {isTV ? (
-          <View
-            style={[
+          <Pressable
+            focusable
+            onFocus={() => textInputRef.current?.focus()}
+            onPress={() => textInputRef.current?.focus()}
+            accessibilityRole="button"
+            accessibilityLabel="编辑搜索关键词"
+            style={({ focused }) => [
               dynamicStyles.inputContainer,
               dynamicStyles.tvInputContainer,
-              isInputFocused && dynamicStyles.inputContainerFocused,
+              (isInputFocused || focused) && dynamicStyles.inputContainerFocused,
             ]}
           >
             <Search
@@ -635,7 +658,7 @@ export default function SearchScreen() {
               style={dynamicStyles.inputIcon}
             />
             {inputElement}
-          </View>
+          </Pressable>
         ) : (
           <TouchableOpacity
             activeOpacity={1}
@@ -653,13 +676,19 @@ export default function SearchScreen() {
 
         <StyledButton
           style={dynamicStyles.searchButton}
+          buttonStyle={dynamicStyles.searchButtonInner}
           onPress={() => void handleSearch()}
           accessibilityLabel="搜索"
         >
           <Search size={isTV ? 26 : 20} color="white" />
         </StyledButton>
         {deviceType !== "mobile" && (
-          <StyledButton style={dynamicStyles.qrButton} onPress={handleQrPress} accessibilityLabel="手机扫码输入">
+          <StyledButton
+            style={dynamicStyles.qrButton}
+            buttonStyle={dynamicStyles.qrButtonInner}
+            onPress={handleQrPress}
+            accessibilityLabel="手机扫码输入"
+          >
             <QrCode size={isTV ? 26 : 20} color="white" />
           </StyledButton>
         )}
@@ -785,12 +814,24 @@ const createResponsiveStyles = ({
       borderRadius: 8,
       marginRight: deviceType !== "mobile" ? spacing / 2 : 0,
     },
+    searchButtonInner: {
+      width: isTV ? 64 : isMobile ? minTouchTarget : 50,
+      height: isTV ? 64 : isMobile ? minTouchTarget : 50,
+      paddingHorizontal: 0,
+      paddingVertical: 0,
+    },
     qrButton: {
       width: isTV ? 64 : isMobile ? minTouchTarget : 50,
       height: isTV ? 64 : isMobile ? minTouchTarget : 50,
       justifyContent: "center",
       alignItems: "center",
       borderRadius: 8,
+    },
+    qrButtonInner: {
+      width: isTV ? 64 : isMobile ? minTouchTarget : 50,
+      height: isTV ? 64 : isMobile ? minTouchTarget : 50,
+      paddingHorizontal: 0,
+      paddingVertical: 0,
     },
     refineBanner: {
       flexDirection: "row",

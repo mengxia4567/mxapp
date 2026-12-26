@@ -102,6 +102,12 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
   const resources = useSources();
   const { screenWidth } = useResponsiveLayout();
   const metrics = getMetrics(screenWidth);
+  const controlCount = onToggleFullscreen ? 9 : 8;
+  const controlsWidth = Math.max(0, screenWidth - metrics.overlayPadding * 2);
+  const controlItemWidth = Math.max(
+    0,
+    Math.floor((controlsWidth - metrics.controlGap * (controlCount - 1)) / controlCount),
+  );
 
   const isLoaded = Boolean(status?.isLoaded);
   const isPlaying = Boolean(status?.isLoaded && status.isPlaying);
@@ -218,7 +224,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
                 : "设置片头结束"
             }
             onPress={runAction(setIntroEndTime)}
-            style={[styles.controlItem, { maxWidth: metrics.controlMaxWidth }]}
+            style={[styles.controlItem, { width: controlItemWidth, maxWidth: controlItemWidth }]}
           />
 
           <MediaButton
@@ -233,7 +239,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
             hasTVPreferredFocus={showControls}
             accessibilityLabel={isPlaying ? "暂停" : "播放"}
             onPress={runAction(togglePlayPause)}
-            style={[styles.controlItem, { maxWidth: metrics.controlMaxWidth }]}
+            style={[styles.controlItem, { width: controlItemWidth, maxWidth: controlItemWidth }]}
           />
 
           <MediaButton
@@ -249,7 +255,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
               hasNextEpisode ? `播放下一集，第 ${currentEpisodeIndex + 2} 集` : "已是最后一集"
             }
             onPress={runAction(onPlayNextEpisode)}
-            style={[styles.controlItem, { maxWidth: metrics.controlMaxWidth }]}
+            style={[styles.controlItem, { width: controlItemWidth, maxWidth: controlItemWidth }]}
           />
 
           <MediaButton
@@ -267,7 +273,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
                 : "设置片尾开始"
             }
             onPress={runAction(setOutroStartTime)}
-            style={[styles.controlItem, { maxWidth: metrics.controlMaxWidth }]}
+            style={[styles.controlItem, { width: controlItemWidth, maxWidth: controlItemWidth }]}
           />
 
           <MediaButton
@@ -284,7 +290,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
                 : "选择剧集"
             }
             onPress={runAction(() => setShowEpisodeModal(true))}
-            style={[styles.controlItem, { maxWidth: metrics.controlMaxWidth }]}
+            style={[styles.controlItem, { width: controlItemWidth, maxWidth: controlItemWidth }]}
           />
 
           <MediaButton
@@ -298,7 +304,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
             isSelected={Math.abs(playbackRate - 1) > 0.001}
             accessibilityLabel={`播放速度 ${playbackRate}x`}
             onPress={runAction(() => setShowSpeedModal(true))}
-            style={[styles.controlItem, { maxWidth: metrics.controlMaxWidth }]}
+            style={[styles.controlItem, { width: controlItemWidth, maxWidth: controlItemWidth }]}
           />
 
           <MediaButton
@@ -311,7 +317,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
             buttonStyle={{ paddingVertical: metrics.buttonPaddingVertical }}
             accessibilityLabel={`选择播放源，当前 ${currentSourceName}，${currentResolution || "清晰度未知"}`}
             onPress={runAction(() => setShowSourceModal(true))}
-            style={[styles.controlItem, { maxWidth: metrics.controlMaxWidth }]}
+            style={[styles.controlItem, { width: controlItemWidth, maxWidth: controlItemWidth }]}
           />
 
           {/* 线路：直连 / 代理（手动切换，按源记住） */}
@@ -326,7 +332,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
             isSelected={vodPath === "direct"}
             accessibilityLabel={`播放线路，当前${vodPath === "proxy" ? "代理" : "直连"}，按下切换`}
             onPress={runAction(() => setVodPath(vodPath === "proxy" ? "direct" : "proxy"))}
-            style={[styles.controlItem, { maxWidth: metrics.controlMaxWidth }]}
+            style={[styles.controlItem, { width: controlItemWidth, maxWidth: controlItemWidth }]}
           />
 
           {onToggleFullscreen ? (
@@ -341,7 +347,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
               isSelected={isFullscreen}
               accessibilityLabel={isFullscreen ? "退出全屏" : "全屏"}
               onPress={runAction(onToggleFullscreen)}
-              style={[styles.controlItem, { maxWidth: metrics.controlMaxWidth }]}
+              style={[styles.controlItem, { width: controlItemWidth, maxWidth: controlItemWidth }]}
             />
           ) : null}
         </View>
@@ -363,14 +369,17 @@ const styles = StyleSheet.create({
   },
   titleBlock: {
     flex: 1,
-    alignItems: "center",
+    minWidth: 0,
+    alignItems: "stretch",
   },
   controlTitle: {
+    width: "100%",
     color: "#ffffff",
     fontWeight: "700",
     textAlign: "center",
   },
   controlMeta: {
+    width: "100%",
     color: "#d4dbe1",
     fontWeight: "500",
     textAlign: "center",
@@ -389,7 +398,8 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
   controlItem: {
-    flex: 1,
+    flexGrow: 0,
+    flexShrink: 0,
     minWidth: 0,
   },
   progressBarContainer: {

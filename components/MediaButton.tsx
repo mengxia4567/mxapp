@@ -58,6 +58,8 @@ export const MediaButton: React.FC<MediaButtonProps> = ({
             isSelected && styles.selectedText,
           ]}
           numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.75}
         >
           {label}
         </Text>
@@ -69,6 +71,8 @@ export const MediaButton: React.FC<MediaButtonProps> = ({
             isSelected && styles.selectedText,
           ]}
           numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.75}
         >
           {badge ?? " "}
         </Text>

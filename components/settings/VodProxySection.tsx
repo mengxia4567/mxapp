@@ -46,9 +46,13 @@ export const VodProxySection = forwardRef<VodProxySectionRef, VodProxySectionPro
           (focusedField === "token" ? tokenRef : urlRef).current?.focus();
           return;
         }
-        if (focusedField === "url" && event.eventType === "down") {
+        if (focusedField === "url" && urlRef.current?.isFocused() && event.eventType === "down") {
           tokenRef.current?.focus();
-        } else if (focusedField === "token" && event.eventType === "up") {
+        } else if (
+          focusedField === "token" &&
+          tokenRef.current?.isFocused() &&
+          event.eventType === "up"
+        ) {
           urlRef.current?.focus();
         }
       },
